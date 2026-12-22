@@ -48,6 +48,161 @@ SOURCE_NAME = "themealdb"
 SOURCE_LICENSE = "TheMealDB Public API (free tier; non-commercial review required)"
 DEFAULT_AREAS = ("Egyptian", "Lebanese", "Syrian", "Moroccan", "Tunisian", "Turkish", "Italian")
 UNVERIFIED_PREFIX = "[UNVERIFIED_UNIT] "
+TASTE_ONLY_PREFIX = "[TASTE_ONLY] "
+
+EU14_CODES: tuple[str, ...] = (
+    "celery",
+    "crustaceans",
+    "eggs",
+    "fish",
+    "gluten",
+    "lupin",
+    "milk",
+    "molluscs",
+    "mustard",
+    "peanuts",
+    "sesame",
+    "soybeans",
+    "sulphites",
+    "tree_nuts",
+)
+
+# Universal liquid-only volumetric conversions stored in public.unit_conversions
+# (dry 'g' ingredients stay blocked because units.py requires to_canonical_unit match)
+_LIQUID_UNIT_CONVERSIONS: tuple[tuple[str, Decimal, str], ...] = (
+    ("tsp", Decimal("5.0000"), "1 metric/culinary teaspoon (liquid) = 5 ml"),
+    ("teaspoon", Decimal("5.0000"), "1 metric/culinary teaspoon (liquid) = 5 ml"),
+    ("teaspoons", Decimal("5.0000"), "1 metric/culinary teaspoon (liquid) = 5 ml"),
+    ("tbsp", Decimal("15.0000"), "1 tablespoon (liquid) = 15 ml"),
+    ("tbs", Decimal("15.0000"), "1 tablespoon (liquid) = 15 ml"),
+    ("tblsp", Decimal("15.0000"), "1 tablespoon (liquid) = 15 ml"),
+    ("tablespoon", Decimal("15.0000"), "1 tablespoon (liquid) = 15 ml"),
+    ("tablespoons", Decimal("15.0000"), "1 tablespoon (liquid) = 15 ml"),
+    ("cup", Decimal("240.0000"), "1 standard cup (liquid) = 240 ml"),
+    ("cups", Decimal("240.0000"), "1 standard cup (liquid) = 240 ml"),
+)
+
+# Unambiguous single-ingredient EU-14 declarations (compound blends stay UNKNOWN)
+_PURE_FREE_ALL_EU14_SLUGS: frozenset[str] = frozenset(
+    {
+        "chicken_breast",
+        "chicken_thighs",
+        "ground_beef",
+        "lamb",
+        "lamb_leg",
+        "lamb_mince",
+        "white_rice",
+        "red_lentils",
+        "chickpeas",
+        "fava_beans",
+        "olive_oil",
+        "sunflower_oil",
+        "tomato",
+        "onion",
+        "garlic",
+        "potato",
+        "allspice",
+        "apricot",
+        "butternut_squash",
+        "cardamom",
+        "carrots",
+        "cayenne_pepper",
+        "cilantro",
+        "cinnamon",
+        "clove",
+        "coriander",
+        "courgettes",
+        "cucumber",
+        "cumin",
+        "egg_plants",
+        "fennel_bulb",
+        "ginger",
+        "green_beans",
+        "green_pepper",
+        "honey",
+        "kale",
+        "lemon",
+        "lemon_juice",
+        "lettuce",
+        "lime",
+        "mint",
+        "mulukhiyah",
+        "orange",
+        "orange_blossom_water",
+        "paprika",
+        "parsley",
+        "pepper",
+        "pul_biber",
+        "pumpkin",
+        "red_chilli",
+        "red_pepper",
+        "rocket",
+        "romano_pepper",
+        "saffron",
+        "salt",
+        "spinach",
+        "spring_onions",
+        "sugar",
+        "vine_leaves",
+        "water",
+        "yeast",
+        "yellow_pepper",
+    }
+)
+
+_SINGLE_ALLERGEN_SLUGS: dict[str, str] = {
+    "eggs": "eggs",
+    "egg_yolks": "eggs",
+    "milk_whole": "milk",
+    "yogurt_plain": "milk",
+    "white_cheese": "milk",
+    "butter": "milk",
+    "mascarpone": "milk",
+    "almonds": "tree_nuts",
+    "cashew_nuts": "tree_nuts",
+    "tuna": "fish",
+    "tahini": "sesame",
+    "wheat_flour": "gluten",
+}
+
+_PARTIAL_FREE_EXCEPT_SULPHITES: frozenset[str] = frozenset(
+    {"dried_apricots", "white_wine_vinegar"}
+)
+_VEGETABLE_OIL_FREE_CODES: tuple[str, ...] = (
+    "celery",
+    "crustaceans",
+    "eggs",
+    "fish",
+    "gluten",
+    "lupin",
+    "milk",
+    "molluscs",
+    "mustard",
+    "sulphites",
+)
+_PINE_NUTS_FREE_CODES: tuple[str, ...] = tuple(
+    c for c in EU14_CODES if c != "tree_nuts"
+)
+_CONTAINS_ONLY_SLUGS: dict[str, tuple[str, ...]] = {
+    "couscous": ("gluten",),
+    "filo_pastry": ("gluten",),
+    "noodles": ("gluten",),
+    "pasta_dry": ("gluten",),
+    "baladi_bread": ("gluten",),
+    "meringue_nests": ("eggs",),
+}
+
+_ORPHAN_DUPLICATE_SLUGS: tuple[str, ...] = (
+    "red_onions",
+    "small_potatoes",
+    "cherry_tomatoes",
+    "unsalted_butter",
+    "lemons",
+    "chopped_parsley",
+    "kosher_salt",
+    "black_pepper",
+    "caster_sugar",
+)
 
 _QTY_QUANT = Decimal("0.001")
 _MIN_QTY = Decimal("0.001")
@@ -86,6 +241,8 @@ _CANONICAL_SLUG_MAP: dict[str, str] = {
     "white cheese": "white_cheese",
     "butter": "butter",
     "ghee": "butter",
+    "unsalted butter": "butter",
+    "salted butter": "butter",
     "rice": "white_rice",
     "white rice": "white_rice",
     "basmati rice": "white_rice",
@@ -113,17 +270,76 @@ _CANONICAL_SLUG_MAP: dict[str, str] = {
     "tomato": "tomato",
     "tomatoes": "tomato",
     "chopped tomatoes": "tomato",
+    "cherry tomatoes": "tomato",
+    "plum tomatoes": "tomato",
     "onion": "onion",
     "onions": "onion",
     "red onion": "onion",
+    "red onions": "onion",
     "yellow onion": "onion",
+    "chopped onion": "onion",
+    "diced onion": "onion",
     "garlic": "garlic",
     "garlic clove": "garlic",
     "garlic cloves": "garlic",
     "minced garlic": "garlic",
     "potato": "potato",
     "potatoes": "potato",
+    "small potatoes": "potato",
+    "new potatoes": "potato",
+    "lemons": "lemon",
+    "chopped parsley": "parsley",
+    "fresh parsley": "parsley",
+    "kosher salt": "salt",
+    "sea salt": "salt",
+    "table salt": "salt",
+    "black pepper": "pepper",
+    "ground black pepper": "pepper",
+    "white pepper": "pepper",
+    "caster sugar": "sugar",
+    "granulated sugar": "sugar",
+    "white sugar": "sugar",
 }
+
+_LIQUID_ML_SLUGS: frozenset[str] = frozenset(
+    {
+        "water",
+        "milk_whole",
+        "olive_oil",
+        "vegetable_oil",
+        "sunflower_oil",
+        "lemon_juice",
+        "orange_blossom_water",
+        "white_wine_vinegar",
+        "vanilla_extract",
+    }
+)
+_PCS_SLUGS: frozenset[str] = frozenset(
+    {
+        "eggs",
+        "baladi_bread",
+        "lemon",
+        "lime",
+        "orange",
+        "egg_plants",
+        "fennel_bulb",
+        "romano_pepper",
+        "green_pepper",
+        "red_pepper",
+        "yellow_pepper",
+        "red_chilli",
+        "courgettes",
+        "cucumber",
+    }
+)
+
+
+def _expected_canonical_unit(slug: str) -> str:
+    if slug in _LIQUID_ML_SLUGS:
+        return "ml"
+    if slug in _PCS_SLUGS:
+        return "pcs"
+    return "g"
 
 _UNICODE_FRACTIONS = {
     "½": " 1/2 ",
@@ -141,9 +357,11 @@ _EXACT_MASS_TO_G: dict[str, Decimal] = {
     "grams": Decimal("1"),
     "kg": Decimal("1000"),
     "kilogram": Decimal("1000"),
+    "kilograms": Decimal("1000"),
     "lb": Decimal("453.592"),
     "lbs": Decimal("453.592"),
     "pound": Decimal("453.592"),
+    "pounds": Decimal("453.592"),
     "oz": Decimal("28.3495"),
     "ounce": Decimal("28.3495"),
     "ounces": Decimal("28.3495"),
@@ -151,10 +369,59 @@ _EXACT_MASS_TO_G: dict[str, Decimal] = {
 _EXACT_VOL_TO_ML: dict[str, Decimal] = {
     "ml": Decimal("1"),
     "milliliter": Decimal("1"),
+    "milliliters": Decimal("1"),
+    "millilitres": Decimal("1"),
     "l": Decimal("1000"),
     "liter": Decimal("1000"),
+    "liters": Decimal("1000"),
     "litre": Decimal("1000"),
+    "litres": Decimal("1000"),
 }
+_EXACT_LIQUID_SPOON_CUP_TO_ML: dict[str, Decimal] = {
+    "tsp": Decimal("5"),
+    "teaspoon": Decimal("5"),
+    "teaspoons": Decimal("5"),
+    "tbsp": Decimal("15"),
+    "tbs": Decimal("15"),
+    "tblsp": Decimal("15"),
+    "tablespoon": Decimal("15"),
+    "tablespoons": Decimal("15"),
+    "cup": Decimal("240"),
+    "cups": Decimal("240"),
+}
+_TASTE_ONLY_TOKENS: frozenset[str] = frozenset(
+    {
+        "pinch",
+        "pinches",
+        "dash",
+        "dashes",
+        "splash",
+        "to taste",
+        "as required",
+        "garnish",
+        "sprinkling",
+        "spinkling",
+        "sprinking",
+    }
+)
+_COUNT_DESCRIPTORS: frozenset[str] = frozenset(
+    {
+        "",
+        "pcs",
+        "pc",
+        "piece",
+        "pieces",
+        "whole",
+        "small",
+        "medium",
+        "large",
+        "skinned",
+        "chopped",
+        "sliced",
+        "diced",
+        "finely",
+    }
+)
 
 _NUMBER_RE = re.compile(
     r"^\s*(?:(\d+)\s+(\d+)/(\d+)|(\d+)/(\d+)|(\d+(?:\.\d+)?))(?:\s*[-–to]+\s*\d+(?:\.\d+)?)?\s*(.*)$",
@@ -171,7 +438,11 @@ class ParsedIngredient:
     canonical_qty: Decimal
     canonical_unit: str
     display_note: str | None
-    is_verified_unit: bool
+    measure_status: str  # 'verified' | 'taste_only' | 'unverified'
+
+    @property
+    def is_verified_unit(self) -> bool:
+        return self.measure_status == "verified"
 
 
 @dataclass(frozen=True)
@@ -219,63 +490,98 @@ def _clean_https_url(value: Any) -> str | None:
     return None
 
 
-def _parse_decimal_measure(raw_measure: str | None) -> tuple[Decimal, str, Decimal, str, bool]:
-    """Return `(quantity, unit, canonical_qty, canonical_unit, is_verified_unit)` using Decimal."""
+def _parse_decimal_measure(
+    raw_measure: str | None,
+    *,
+    target_canonical_unit: str = "g",
+) -> tuple[Decimal, str, Decimal, str, str]:
+    """Return `(quantity, unit, canonical_qty, canonical_unit, measure_status)` using Decimal."""
     cleaned = (raw_measure or "").strip()
     if not cleaned:
-        return Decimal("1.000"), "unspec", Decimal("1.000"), "pcs", False
+        return Decimal("1.000"), "unspec", Decimal("1.000"), target_canonical_unit, "unverified"
 
     normalized = cleaned
     for sym, rep in _UNICODE_FRACTIONS.items():
         normalized = normalized.replace(sym, rep)
+    normalized = re.sub(r"(\d)\s+and\s+(\d+/\d+)", r"\1 \2", normalized, flags=re.IGNORECASE)
     normalized = re.sub(r"\s+", " ", normalized).strip()
+    lower_norm = normalized.lower()
 
     match = _NUMBER_RE.match(normalized)
     if not match:
-        return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), "pcs", False
+        if any(
+            lower_norm == tok or lower_norm.startswith(f"{tok} ")
+            for tok in _TASTE_ONLY_TOKENS
+        ):
+            return (
+                Decimal("1.000"),
+                lower_norm[:32],
+                Decimal("1.000"),
+                target_canonical_unit,
+                "taste_only",
+            )
+        return (
+            Decimal("1.000"),
+            (cleaned[:32].lower() or "unspec"),
+            Decimal("1.000"),
+            target_canonical_unit,
+            "unverified",
+        )
 
     try:
         if match.group(1) and match.group(2) and match.group(3):
             denom = Decimal(match.group(3))
             if denom == 0:
-                return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), "pcs", False
+                return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), target_canonical_unit, "unverified"
             value = Decimal(match.group(1)) + (Decimal(match.group(2)) / denom)
         elif match.group(4) and match.group(5):
             denom = Decimal(match.group(5))
             if denom == 0:
-                return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), "pcs", False
+                return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), target_canonical_unit, "unverified"
             value = Decimal(match.group(4)) / denom
         else:
             value = Decimal(match.group(6))
     except InvalidOperation:
-        return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), "pcs", False
+        return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), target_canonical_unit, "unverified"
 
     if value <= Decimal("0"):
-        return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), "pcs", False
+        return Decimal("1.000"), cleaned[:32].lower(), Decimal("1.000"), target_canonical_unit, "unverified"
 
     qty = max(_MIN_QTY, value.quantize(_QTY_QUANT, rounding=ROUND_HALF_UP))
     rest = (match.group(7) or "").strip().lower()
-    first_unit_tok = re.split(r"[\s,;()]+", rest, maxsplit=1)[0] if rest else ""
+    first_unit_tok = re.split(r"[\s,;()/]+", rest, maxsplit=1)[0] if rest else ""
 
-    if not first_unit_tok:
-        return qty, "pcs", qty, "pcs", True
+    if first_unit_tok in _TASTE_ONLY_TOKENS:
+        return qty, first_unit_tok[:32], Decimal("1.000"), target_canonical_unit, "taste_only"
 
     if first_unit_tok in _EXACT_MASS_TO_G:
         grams = max(
             _MIN_QTY,
             (value * _EXACT_MASS_TO_G[first_unit_tok]).quantize(_QTY_QUANT, rounding=ROUND_HALF_UP),
         )
-        return qty, first_unit_tok[:32], grams, "g", True
+        return qty, first_unit_tok[:32], grams, "g", "verified"
 
     if first_unit_tok in _EXACT_VOL_TO_ML:
         ml = max(
             _MIN_QTY,
             (value * _EXACT_VOL_TO_ML[first_unit_tok]).quantize(_QTY_QUANT, rounding=ROUND_HALF_UP),
         )
-        return qty, first_unit_tok[:32], ml, "ml", True
+        return qty, first_unit_tok[:32], ml, "ml", "verified"
 
-    # Household / freeform unit (cup, tbsp, tsp, pinch, clove, etc.) — never guess grams!
-    return qty, first_unit_tok[:32], Decimal("1.000"), "pcs", False
+    if target_canonical_unit == "ml" and first_unit_tok in _EXACT_LIQUID_SPOON_CUP_TO_ML:
+        ml = max(
+            _MIN_QTY,
+            (value * _EXACT_LIQUID_SPOON_CUP_TO_ML[first_unit_tok]).quantize(
+                _QTY_QUANT, rounding=ROUND_HALF_UP
+            ),
+        )
+        return qty, first_unit_tok[:32], ml, "ml", "verified"
+
+    if target_canonical_unit == "pcs" and first_unit_tok in _COUNT_DESCRIPTORS:
+        return qty, (first_unit_tok or "pcs")[:32], qty, "pcs", "verified"
+
+    # Dry household measures (cup flour/rice/sugar), garlic cloves, cans, etc. — never guess grams!
+    return qty, (first_unit_tok or "unspec")[:32], Decimal("1.000"), target_canonical_unit, "unverified"
 
 
 def _parse_meal(meal: Mapping[str, Any]) -> ParsedRecipe | None:
@@ -310,9 +616,18 @@ def _parse_meal(meal: Mapping[str, Any]) -> ParsedRecipe | None:
         if not slug:
             continue
 
-        qty, unit, canon_qty, canon_unit, is_verified = _parse_decimal_measure(raw_measure)
+        target_unit = _expected_canonical_unit(slug[:120])
+        qty, unit, canon_qty, canon_unit, measure_status = _parse_decimal_measure(
+            raw_measure,
+            target_canonical_unit=target_unit,
+        )
         note_base = f"{raw_measure} {ing_name}".strip() if raw_measure else ing_name
-        display_note = note_base if is_verified else f"{UNVERIFIED_PREFIX}{note_base}"
+        if measure_status == "verified":
+            display_note = note_base
+        elif measure_status == "taste_only":
+            display_note = f"{TASTE_ONLY_PREFIX}{note_base}"
+        else:
+            display_note = f"{UNVERIFIED_PREFIX}{note_base}"
 
         ingredients.append(
             ParsedIngredient(
@@ -323,7 +638,7 @@ def _parse_meal(meal: Mapping[str, Any]) -> ParsedRecipe | None:
                 canonical_qty=canon_qty,
                 canonical_unit=canon_unit,
                 display_note=display_note[:255],
-                is_verified_unit=is_verified,
+                measure_status=measure_status,
             )
         )
 
@@ -469,6 +784,27 @@ def _vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
 
 
+def _eu14_declarations_for_slug(slug: str) -> list[tuple[str, str]]:
+    """Return strictly unambiguous `(allergen_code, relation_type)` pairs for EU-14 single items."""
+    if slug in _PURE_FREE_ALL_EU14_SLUGS:
+        return [(code, "free_of") for code in EU14_CODES]
+    if slug in _SINGLE_ALLERGEN_SLUGS:
+        present = _SINGLE_ALLERGEN_SLUGS[slug]
+        return [
+            (code, "contains" if code == present else "free_of")
+            for code in EU14_CODES
+        ]
+    if slug in _PARTIAL_FREE_EXCEPT_SULPHITES:
+        return [(code, "free_of") for code in EU14_CODES if code != "sulphites"]
+    if slug == "vegetable_oil":
+        return [(code, "free_of") for code in _VEGETABLE_OIL_FREE_CODES]
+    if slug == "pine_nuts":
+        return [(code, "free_of") for code in _PINE_NUTS_FREE_CODES]
+    if slug in _CONTAINS_ONLY_SLUGS:
+        return [(code, "contains") for code in _CONTAINS_ONLY_SLUGS[slug]]
+    return []
+
+
 def load_into_supabase(
     recipes: list[ParsedRecipe],
     embeddings: dict[str, list[float]],
@@ -477,10 +813,13 @@ def load_into_supabase(
     checksum: str,
     retrieved_at: datetime,
 ) -> dict[str, int]:
-    """Load provenance, new canonical ingredients, recipes (pgvector), and recipe_ingredients."""
+    """Load provenance, canonical ingredients, liquid conversions, EU-14 allergen metadata, and recipes."""
     source_version = f"v1-{retrieved_at.strftime('%Y-%m-%d')}-{checksum[:12]}"
     counts = {
         "new_ingredients": 0,
+        "liquid_conversions_inserted": 0,
+        "allergen_rows_inserted": 0,
+        "orphan_duplicates_removed": 0,
         "recipes_upserted": 0,
         "recipe_ingredients_inserted": 0,
     }
@@ -512,13 +851,45 @@ def load_into_supabase(
             ).fetchone()
             ds_id = ds_row["id"]
 
-            # Ensure every referenced ingredient slug exists (never fabricates allergens!)
-            existing_rows = conn.execute("SELECT id, slug FROM public.ingredients").fetchall()
+            # Seed universal liquid-only volumetric conversions (never guesses dry goods in grams)
+            for from_unit, factor, note in _LIQUID_UNIT_CONVERSIONS:
+                res = conn.execute(
+                    """
+                    INSERT INTO public.unit_conversions (
+                        ingredient_id, from_unit, to_canonical_unit, factor, is_verified, notes
+                    )
+                    VALUES (NULL, %s, 'ml', %s, true, %s)
+                    ON CONFLICT ((lower(from_unit)), to_canonical_unit)
+                        WHERE ingredient_id IS NULL DO NOTHING
+                    """,
+                    (from_unit, factor, note),
+                )
+                counts["liquid_conversions_inserted"] += res.rowcount or 0
+
+            # Ensure every referenced ingredient slug exists with proper canonical unit
+            existing_rows = conn.execute(
+                "SELECT id, slug, category, canonical_unit FROM public.ingredients"
+            ).fetchall()
             slug_to_id: dict[str, Any] = {row["slug"]: row["id"] for row in existing_rows}
+            existing_meta: dict[str, tuple[str, str]] = {
+                row["slug"]: (row["category"], row["canonical_unit"]) for row in existing_rows
+            }
 
             for rec in recipes:
                 for ing in rec.ingredients:
+                    expected_unit = _expected_canonical_unit(ing.slug)
                     if ing.slug in slug_to_id:
+                        cat, cur_unit = existing_meta[ing.slug]
+                        if cat == "general" and cur_unit != expected_unit:
+                            conn.execute(
+                                """
+                                UPDATE public.ingredients
+                                SET canonical_unit = %s
+                                WHERE id = %s AND category = 'general'
+                                """,
+                                (expected_unit, slug_to_id[ing.slug]),
+                            )
+                            existing_meta[ing.slug] = (cat, expected_unit)
                         continue
                     inserted = conn.execute(
                         """
@@ -530,17 +901,36 @@ def load_into_supabase(
                         ON CONFLICT (slug) DO NOTHING
                         RETURNING id
                         """,
-                        (ing.slug, ing.name_en, ing.name_en, ing.canonical_unit),
+                        (ing.slug, ing.name_en, ing.name_en, expected_unit),
                     ).fetchone()
                     if inserted is not None:
                         slug_to_id[ing.slug] = inserted["id"]
+                        existing_meta[ing.slug] = ("general", expected_unit)
                         counts["new_ingredients"] += 1
                     else:
                         found = conn.execute(
-                            "SELECT id FROM public.ingredients WHERE slug = %s LIMIT 1",
+                            "SELECT id, category, canonical_unit FROM public.ingredients WHERE slug = %s LIMIT 1",
                             (ing.slug,),
                         ).fetchone()
                         slug_to_id[ing.slug] = found["id"]
+                        existing_meta[ing.slug] = (found["category"], found["canonical_unit"])
+
+            # Seed unambiguous EU-14 single-ingredient allergen declarations (ON CONFLICT DO NOTHING)
+            for slug, ing_id in slug_to_id.items():
+                declarations = _eu14_declarations_for_slug(slug)
+                for allergen_code, relation_type in declarations:
+                    res = conn.execute(
+                        """
+                        INSERT INTO public.ingredient_allergens (
+                            ingredient_id, allergen_code, relation_type,
+                            data_source_id, source, is_verified, verified_at
+                        )
+                        VALUES (%s, %s, %s, %s, 'eu14_single_ingredient_reference', true, %s)
+                        ON CONFLICT (ingredient_id, allergen_code) DO NOTHING
+                        """,
+                        (ing_id, allergen_code, relation_type, ds_id, retrieved_at),
+                    )
+                    counts["allergen_rows_inserted"] += res.rowcount or 0
 
             for rec in recipes:
                 vec = embeddings.get(rec.slug)
@@ -615,6 +1005,24 @@ def load_into_supabase(
                     )
                     counts["recipe_ingredients_inserted"] += 1
 
+            # Safely remove unreferenced duplicate 'general' ingredient rows merged into canonical slugs
+            del_res = conn.execute(
+                """
+                DELETE FROM public.ingredients i
+                WHERE i.slug = ANY(%s)
+                  AND i.category = 'general'
+                  AND NOT EXISTS (SELECT 1 FROM public.recipe_ingredients ri WHERE ri.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.user_inventory ui WHERE ui.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.consumption_logs cl WHERE cl.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.product_nutrition pn WHERE pn.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.product_ingredient_matches pim WHERE pim.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.food_storage_rules fsr WHERE fsr.ingredient_id = i.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.unit_conversions uc WHERE uc.ingredient_id = i.id)
+                """,
+                (list(_ORPHAN_DUPLICATE_SLUGS),),
+            )
+            counts["orphan_duplicates_removed"] = del_res.rowcount or 0
+
     return counts
 
 
@@ -664,9 +1072,14 @@ def main(argv: list[str] | None = None) -> int:
 
     total_ings = sum(len(r.ingredients) for r in parsed_recipes)
     verified_units = sum(
-        1 for r in parsed_recipes for i in r.ingredients if i.is_verified_unit
+        1 for r in parsed_recipes for i in r.ingredients if i.measure_status == "verified"
     )
-    unverified_units = total_ings - verified_units
+    taste_only_units = sum(
+        1 for r in parsed_recipes for i in r.ingredients if i.measure_status == "taste_only"
+    )
+    unverified_units = sum(
+        1 for r in parsed_recipes for i in r.ingredients if i.measure_status == "unverified"
+    )
     with_images = sum(1 for r in parsed_recipes if r.image_url)
 
     print(f"RAW_SNAPSHOT: {RECIPES_RAW_PATH}")
@@ -676,7 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"EMBEDDINGS_768D: {len(embeddings)}/{len(parsed_recipes)}")
     print(
         f"INGREDIENT_ROWS: {total_ings} "
-        f"(verified_units={verified_units}, unverified_units={unverified_units})"
+        f"(verified_units={verified_units}, taste_only_units={taste_only_units}, "
+        f"unverified_units={unverified_units})"
     )
 
     for rec in parsed_recipes[:10]:
@@ -698,6 +1112,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"LOADED_SUPABASE: new_ingredients={counts['new_ingredients']} "
+        f"liquid_conversions={counts['liquid_conversions_inserted']} "
+        f"allergen_rows={counts['allergen_rows_inserted']} "
+        f"orphan_duplicates_removed={counts['orphan_duplicates_removed']} "
         f"recipes={counts['recipes_upserted']} "
         f"recipe_ingredients={counts['recipe_ingredients_inserted']}"
     )

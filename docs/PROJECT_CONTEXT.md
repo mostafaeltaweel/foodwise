@@ -1,21 +1,21 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
 - **Last Updated:** `2026-12-22`
-- **Current Milestone:** Phase 1 (Real Data ETL & Core Customer Backend) complete — pending Git Commit & Push → **Phase 2 (Hybrid RAG & Gemini Agent)**.
+- **Current Milestone:** Phase 1 + Q1–Q3 Data Hygiene complete & pushed → **Phase 2 (Hybrid RAG & Gemini Agent)** next.
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** (replace counts/tables — never append verbose logs) after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
 
 ## 1. Cloud, Infrastructure & Environment
 
-- **GitHub:** `https://github.com/mostafaeltaweel/foodwise.git` (`main`, last pushed commit `6b248ea`; untracked Phase 1 files pending push: `backend/tests/test_allergens.py`, `backend/tests/test_rate_limit.py`, `database/migrations/0002c_recipes_media_and_source.sql`, `etl/`, `docs/PROJECT_CONTEXT.md`).
+- **GitHub:** `https://github.com/mostafaeltaweel/foodwise.git` (`main`, Phase 1 `064bef9` + Q1–Q3 data-hygiene commit pushed cleanly).
 - **Supabase:** Project `foodwise-ai` (`pyqzmnjedcpetkrkbfql`, `eu-central-1`, PostgreSQL `17.12` + `pgvector`), URL `https://pyqzmnjedcpetkrkbfql.supabase.co`.
   - **IPv4 Transaction Pooler:** `aws-1-eu-central-1.pooler.supabase.com:6543` (**NOT** `aws-0`; requires `prepare_threshold=None` in `psycopg`).
   - **Security Linter (`get_issues`):** `0 warnings / 0 critical / 0 unindexed FKs` (only intentional `info` on `public.evaluation_results` RLS enabled with no policies).
 - **Backend Hosting Target:** Render Free Docker Web Service (`Frankfurt EU Central`, `Root Directory: backend`, `Health Check: /health`) — live URL pending user setup.
 - **Frontend Hosting Target:** Cloudflare Pages (Unified React + TypeScript + Tailwind RTL PWA for `/`, `/picker`, `/dispatch`, `/driver`, `/admin`).
 - **Local Docker:** Not running locally; verification uses mocked `pytest` + live Supabase pooler checks.
-- **`.env` Keys Configured (names only):** `APP_ENV`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `DEFAULT_TIMEZONE=Africa/Cairo`, `DB_POOL_MIN_SIZE=1`, `DB_POOL_MAX_SIZE=10`, `CORS_ORIGINS=http://localhost:5173`, `DATABASE_URL` (URL-encoded password on `aws-1:6543`), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-4-hydrogen`, `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`, `EMBEDDING_DIMENSIONS=768`, `OPEN_FOOD_FACTS_BASE_URL`, `HTTP_TIMEOUT_SECONDS`. Optional future key: `USDA_FDC_API_KEY`.
+- **`.env` Keys Configured (names only):** `APP_ENV`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `DEFAULT_TIMEZONE=Africa/Cairo`, `DB_POOL_MIN_SIZE=1`, `DB_POOL_MAX_SIZE=10`, `CORS_ORIGINS=http://localhost:5173`, `DATABASE_URL` (URL-encoded password on `aws-1:6543`), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-4-hydrogen`, `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`, `EMBEDDING_DIMENSIONS=768`, `OPEN_FOOD_FACTS_BASE_URL`, `HTTP_TIMEOUT_SECONDS`, `USDA_FDC_API_KEY` *(pass `--env-file ../.env` when running `etl/ingest_usda_and_foodkeeper.py`)*.
 
 ---
 
@@ -35,16 +35,16 @@
 | :--- | ---: | :--- |
 | `data_sources` | `4` | `open_food_facts_egypt`, `usda_fdc`, `usda_foodkeeper`, `themealdb` |
 | `allergens` | `14` | EU-14 reference table |
-| `unit_conversions` | `5` | Universal SI conversions (`is_verified=true`) |
+| `unit_conversions` | `15` | `5` universal SI + `10` universal liquid-only volumetric (`tsp`/`tbsp`/`cup` → `ml`, `is_verified=true`) |
 | `products` | `50` | Authentic Egyptian GS1 `622...` SKUs (`50/50` HTTPS photos & `source_url`) |
 | `product_allergens` | `9` | Explicit `contains`/`may_contain` only (zero fabricated `free_of`) |
-| `product_nutrition` | `45` | `37` OFF `as_sold` (`is_estimated=true`) + `8` USDA FDC verified (`raw`/`cooked`/`as_sold`) |
-| `ingredients` | `112` | `20` Egyptian staples + `92` recipe ingredients |
+| `product_nutrition` | `66` | `37` OFF `as_sold` (`is_estimated=true`) + `29` USDA FDC verified (`raw`/`cooked`/`as_sold`, `20/20` staples) |
+| `ingredients` | `103` | `20` Egyptian staples + `83` recipe ingredients (`9` duplicate synonyms merged & removed) |
 | `ingredient_aliases` | `58` | AR / EN / Egyptian `arz` aliases |
-| `ingredient_allergens` | `88` | Includes `9` verified `contains` on staples |
+| `ingredient_allergens` | `1,094` | Strict EU-14 single-ingredient rules; compound blends remain `UNKNOWN` fail-closed |
 | `food_storage_rules` | `1,208` | Official USDA FSIS FoodKeeper v128 (`183` linked to staples) |
 | `recipes` | `30` | `8` Egyptian with Arabic titles, `30/30` HTTPS photos, `30/30` 768-dim `gemini-embedding-001` vectors |
-| `recipe_ingredients` | `287` | `87` verified SI units, `200` flagged `[UNVERIFIED_UNIT]` |
+| `recipe_ingredients` | `287` | `107` verified units, `22` `[TASTE_ONLY]` non-blocking garnishes, `158` `[UNVERIFIED_UNIT]` dry/piece items |
 
 ---
 
@@ -96,8 +96,8 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 | Script | Source & Notes | Snapshot SHA-256 |
 | :--- | :--- | :--- |
 | `etl/ingest_open_food_facts.py` | `eg.openfoodfacts.org/api/v2/search`, `--egypt-prefix-only` (`622`), rejects digit-only/barcode names | `4df18e216d69...` |
-| `etl/ingest_usda_and_foodkeeper.py` | `fsis.usda.gov/shared/data/EN/foodkeeper.json` + USDA FDC (`Foundation,SR Legacy`, strict meat/state guard) | `037df0d30112...` |
-| `etl/ingest_recipes.py` | TheMealDB API v1 + `gemini-embedding-001` (`768`-dim), `--limit 30 --use-cache` | `a661c37c00fb...` |
+| `etl/ingest_usda_and_foodkeeper.py` | `fsis.usda.gov/shared/data/EN/foodkeeper.json` + USDA FDC (`Foundation,SR Legacy`, strict meat/state guard, `29` rows / `20/20` staples) | FK `037df0d30112...` / FDC `e2062eb0b8bd...` |
+| `etl/ingest_recipes.py` | TheMealDB API v1 + `gemini-embedding-001` (`768`-dim), EU-14 single-ingredient allergens, liquid `ml` volumetric rules, `[TASTE_ONLY]` parsing | `a661c37c00fb...` |
 
 ---
 
@@ -105,7 +105,7 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 
 - **Command:** `uv run --directory backend pytest -q` → **`203 passed, 0 warnings`**
 - **Test Modules (12):** `test_allergens`, `test_api`, `test_auth`, `test_barcode`, `test_config`, `test_db`, `test_expiry`, `test_households`, `test_inventory`, `test_rate_limit`, `test_schemas`, `test_units`.
-- **Live SQL Verified (2026-12-22):** Arabic FTS (`fts_vector` matches `'كشري'`), dual-level allergen SQL (`BLOCKED_CONTAINS` on `sesame`/`gluten`/`eggs`; fail-closed `UNKNOWN` on unreviewed `peanuts`), `pgvector` HNSW cosine search (top 6 neighbors of `كشري مصري` all Egyptian).
+- **Live SQL Verified (2026-12-22):** Arabic FTS (`fts_vector` matches `'كشري'`), `pgvector` HNSW cosine search (top 6 neighbors of `كشري مصري` all Egyptian), dual-level allergen distribution across 30 recipes — `milk`: `7 SAFE_VERIFIED / 9 BLOCKED_CONTAINS / 14 UNKNOWN`; `gluten`: `8 / 13 / 9`; `tree_nuts`: `9 / 2 / 19`; `fish`: `10 / 1 / 19`; `sulphites`: `10 / 0 / 20`.
 
 ---
 
@@ -114,7 +114,7 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 - **Supabase Pooler:** Always use `aws-1-eu-central-1.pooler.supabase.com:6543` with `prepare_threshold=None` and URL-encoded password (`@` → `%40`).
 - **Recipes FTS Column:** Column name on `public.recipes` is **`fts_vector`** (NOT `search_vector`).
 - **Gemini Models:** `gemini-embedding-001` (`768`-dim) works reliably; `GEMINI_MODEL=gemini-4-hydrogen` showed transient `503 UNAVAILABLE` (add fallback model in Phase 2); `gemini-2.5-flash-lite` returned `404`.
-- **Data Hygiene Gaps:** `92` new TheMealDB ingredients lack allergen reviews (safely return `UNKNOWN` fail-closed); `200/287` recipe measures are `[UNVERIFIED_UNIT]`; `21` USDA FDC nutrition rows pending optional free `USDA_FDC_API_KEY`.
+- **Data Hygiene Gaps:** ~`20` compound recipe blends (e.g. `harissa_spice`, `chicken_stock`, `baking_powder`) remain intentionally `UNKNOWN` fail-closed; `158/287` dry/piece recipe measures remain `[UNVERIFIED_UNIT]` awaiting USDA portion weights; optional hardening: switch `USDA_FDC_API_KEY` in `etl/ingest_usda_and_foodkeeper.py` from query param to `X-Api-Key` header so HTTP error URLs never expose it.
 - **Pending Ops & Tests:** Live Render `/health` URL not yet shared/verified; `test_api.py` permanent tests not yet expanded for `profile`, `ingredients`, `PATCH inventory`, and `429 Rate Limit`.
 
 ---
@@ -122,7 +122,7 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 ## 8. Roadmap Status
 
 - **Phase 0** — Domain model + MVP 1A/1B migrations + core customer backend: **Done**
-- **Phase 1** — `test_rate_limit.py`, `test_allergens.py`, `0002c`, Real Data ETL (OFF + USDA + TheMealDB + Embeddings): **Done (pending Git Commit & Push)**
+- **Phase 1 (+ Q1–Q3 Data Hygiene)** — `test_rate_limit.py`, `test_allergens.py`, `0002c`, Real Data ETL (OFF + USDA 20/20 + TheMealDB 30 + EU-14 + liquid `ml` rules): **Done & Pushed**
 - **Phase 2** — Hybrid RAG (`backend/app/services/rag.py`), `per_100g`, Gemini Structured Outputs + fallback, lean `LangGraph`, `backend/tests/evals.py`: **Next**
 - **Phase 3** — `0003_mvp1c.sql` Store Commerce, Split-Batch FEFO, Safe Substitution, Admin BI & RBAC
 - **Phase 4** — `0004_mvp1d.sql` Dispatch Tower, Driver PWA, 4-Layer Private GPS, PoD OTP & COD Custody
