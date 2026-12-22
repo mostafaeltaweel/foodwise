@@ -1,7 +1,7 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
 - **Last Updated:** `2026-12-22`
-- **Current Milestone:** Phase 1 + Q1–Q3 Data Hygiene complete & pushed → **Phase 2 (Hybrid RAG & Gemini Agent)** next.
+- **Current Milestone:** **Phase 2A complete (v0.2.0)** — Hybrid RAG + Grounded Copilot live-evaluated (10/10 scenarios; Recall@5=1.0, MRR@10=0.9333, 0 allergen leaks) → **Phase 2B (Customer Frontend MVP on Cloudflare Pages) in progress**.
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** (replace counts/tables — never append verbose logs) after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
@@ -12,7 +12,7 @@
 - **Supabase:** Project `foodwise-ai` (`pyqzmnjedcpetkrkbfql`, `eu-central-1`, PostgreSQL `17.12` + `pgvector`), URL `https://pyqzmnjedcpetkrkbfql.supabase.co`.
   - **IPv4 Transaction Pooler:** `aws-1-eu-central-1.pooler.supabase.com:6543` (**NOT** `aws-0`; requires `prepare_threshold=None` in `psycopg`).
   - **Security Linter (`get_issues`):** `0 warnings / 0 critical / 0 unindexed FKs` (only intentional `info` on `public.evaluation_results` RLS enabled with no policies).
-- **Backend Hosting Target:** Render Free Docker Web Service (`Frankfurt EU Central`, `Root Directory: backend`, `Health Check: /health`) — live URL pending user setup.
+- **Backend Hosting (Live Staging):** **`https://foodwise-djb1.onrender.com`** (Render Free Docker Web Service, `Root Directory: backend`, `/health` = `200 OK`, connected to Supabase `aws-1:6543`, `Africa/Cairo`). Verified live 2026-12-22 (`/health`, Arabic `/api/v1/ingredients?q=لبن`, barcode `6221007032700` from `catalog`, unauthenticated `/api/v1/profile` → `401`).
 - **Frontend Hosting Target:** Cloudflare Pages (Unified React + TypeScript + Tailwind RTL PWA for `/`, `/picker`, `/dispatch`, `/driver`, `/admin`).
 - **Local Docker:** Not running locally; verification uses mocked `pytest` + live Supabase pooler checks.
 - **`.env` Keys Configured (names only):** `APP_ENV`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `DEFAULT_TIMEZONE=Africa/Cairo`, `DB_POOL_MIN_SIZE=1`, `DB_POOL_MAX_SIZE=10`, `CORS_ORIGINS=http://localhost:5173`, `DATABASE_URL` (URL-encoded password on `aws-1:6543`), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-4-hydrogen`, `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`, `EMBEDDING_DIMENSIONS=768`, `OPEN_FOOD_FACTS_BASE_URL`, `HTTP_TIMEOUT_SECONDS`, `USDA_FDC_API_KEY` *(pass `--env-file ../.env` when running `etl/ingest_usda_and_foodkeeper.py`)*.
@@ -64,12 +64,16 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 | `backend/app/services/expiry.py` | `cairo_today`, `derive_expiry_status`, `days_until_expiry`, `sort_fefo_valid_batches`, `filter_near_expiry_valid_batches` |
 | `backend/app/services/households.py` | `ProfileNotFoundError`, `get_profile`, `update_profile`, `create_household`, `list_households`, `list_household_members`, `list_dietary_constraints`, `add_dietary_constraint`, `resolve_effective_constraints`, `submit_user_price_observation` |
 | `backend/app/services/inventory.py` | `InventoryNotFoundError`, `UnsafeBatchDeductionError`, `InsufficientInventoryError`, `search_ingredients`, `list_household_inventory`, `add_inventory_batch`, `update_inventory_batch`, `propose_fefo_deduction`, `deduct_inventory_batch` |
-| `backend/app/services/rate_limit.py` | `RateLimitExceededError`, `SlidingWindowRateLimiter`, `extract_client_ip`, `enforce_ip_rate_limit`, `enforce_user_rate_limit` |
+| `backend/app/services/rag.py` | `EmbeddingServiceError`, `RecipeCitation`, `RecipeIngredientLine`, `RetrievedRecipe`, `ExcludedRecipeDiagnostic`, `HybridRetrievalResult`, `format_vector_literal`, `extract_search_tokens`, `build_or_tsquery`, `classify_display_note_status`, `compute_rrf_score`, `embed_query_text`, `fetch_safe_valid_pantry_ingredients`, `retrieve_hybrid_recipes` |
+| `backend/app/services/copilot.py` | `compute_price_per_100g`, `compute_protein_per_100_kcal`, `compare_items_per_100g`, `detect_ambiguous_query`, `build_model_fallback_chain`, `build_deterministic_copilot_reply`, `fetch_ingredient_nutrition_items`, `fetch_product_nutrition_items`, `generate_grounded_copilot_answer` (fallback models: `gemini-3.5-flash-lite`, `gemini-3.8-flash`; `gemini-2.5/2.0-flash` return 404) |
+| `backend/app/services/rate_limit.py` | `RateLimitExceededError`, `SlidingWindowRateLimiter`, `extract_client_ip`, `enforce_ip_rate_limit`, `enforce_user_rate_limit` (`ai_limiter` 10/min, `recipe_search_limiter` 30/min in main.py) |
 | `backend/app/services/units.py` | `UnverifiedUnitConversionError`, `convert_to_canonical`, `fetch_conversions_for_unit` |
 
 ---
 
-## 4. Active FastAPI Endpoints (`backend/app/main.py` — 15 Routes)
+## 4. Active FastAPI Endpoints (`backend/app/main.py` — 17 Routes, v0.2.0)
+
+New in v0.2.0: `POST /api/v1/recipes/search` (optional JWT; `household_id` requires Bearer, non-member → 404 fail-closed) and `POST /api/v1/copilot/ask` (10/min; ambiguity short-circuit; DB tx closed before Gemini).
 
 | Method | Path | Handler | Guard / Notes |
 | :--- | :--- | :--- | :--- |
@@ -115,15 +119,17 @@ Build files: `backend/Dockerfile` (`python:3.12-slim`, `uv:0.13.1`, non-root `ap
 - **Recipes FTS Column:** Column name on `public.recipes` is **`fts_vector`** (NOT `search_vector`).
 - **Gemini Models:** `gemini-embedding-001` (`768`-dim) works reliably; `GEMINI_MODEL=gemini-4-hydrogen` showed transient `503 UNAVAILABLE` (add fallback model in Phase 2); `gemini-2.5-flash-lite` returned `404`.
 - **Data Hygiene Gaps:** ~`20` compound recipe blends (e.g. `harissa_spice`, `chicken_stock`, `baking_powder`) remain intentionally `UNKNOWN` fail-closed; `158/287` dry/piece recipe measures remain `[UNVERIFIED_UNIT]` awaiting USDA portion weights; optional hardening: switch `USDA_FDC_API_KEY` in `etl/ingest_usda_and_foodkeeper.py` from query param to `X-Api-Key` header so HTTP error URLs never expose it.
-- **Pending Ops & Tests:** Live Render `/health` URL not yet shared/verified; `test_api.py` permanent tests not yet expanded for `profile`, `ingredients`, `PATCH inventory`, and `429 Rate Limit`.
+- **Pending Ops & Tests:** `test_api.py` permanent tests not yet expanded for `profile`, `ingredients`, `PATCH inventory`, and `429 Rate Limit`. (When Cloudflare Pages frontend goes live, add its URL to `CORS_ORIGINS` on Render.)
 
 ---
 
-## 8. Roadmap Status
+## 8. Roadmap Status (Vertical-Slice Delivery)
 
 - **Phase 0** — Domain model + MVP 1A/1B migrations + core customer backend: **Done**
-- **Phase 1 (+ Q1–Q3 Data Hygiene)** — `test_rate_limit.py`, `test_allergens.py`, `0002c`, Real Data ETL (OFF + USDA 20/20 + TheMealDB 30 + EU-14 + liquid `ml` rules): **Done & Pushed**
-- **Phase 2** — Hybrid RAG (`backend/app/services/rag.py`), `per_100g`, Gemini Structured Outputs + fallback, lean `LangGraph`, `backend/tests/evals.py`: **Next**
-- **Phase 3** — `0003_mvp1c.sql` Store Commerce, Split-Batch FEFO, Safe Substitution, Admin BI & RBAC
-- **Phase 4** — `0004_mvp1d.sql` Dispatch Tower, Driver PWA, 4-Layer Private GPS, PoD OTP & COD Custody
-- **Phase 5** — Unified React + TypeScript + Tailwind RTL PWA on Cloudflare Pages + E2E launch
+- **Phase 1 (+ Q1–Q3 Data Hygiene & Render Live)** — `test_rate_limit.py`, `test_allergens.py`, `0002c`, Real Data ETL (OFF + USDA 20/20 + TheMealDB 30 + EU-14 + liquid `ml` rules), live Render `https://foodwise-djb1.onrender.com`: **Done**
+- **Phase 2A (Hybrid RAG + Gemini Core)** — `rag.py`, `copilot.py`, `schemas.py`, `main.py` routes, `test_rag.py`, `test_copilot.py`, `evals.py`: **Done (v0.2.0)** — 265 pytest passed; evals: Recall@5 1.0000, MRR@10 0.9333, Citation 100%, Allergen Leakage 0, Expired Suggestions 0, Price Hallucination 0.
+- **Phase 2B (Customer Frontend MVP + Cloudflare Pages)** — `frontend/` Vite + React + TypeScript + Tailwind RTL PWA (Supabase Auth, Copilot chat, Recipe search with allergen shield, Barcode scan, Pantry) + set `CORS_ORIGINS` on Render to the Pages URL: **In Progress**
+- **Brand palette (from `demo/foodwise_demo_30s.mp4`):** Orange `#F96302` (primary CTA), Safe Green `#16A34A`, Warning Red `#DC2626` on `#FEF2F2`, Canvas `#FAF8F6`/white cards, Text `#1E293B`/`#64748B`, font Cairo/Tajawal RTL. Demo screens: Home+Copilot, Safe Choices (allergen shield), Recipe Detail, YouTube prep link (`recipes.youtube_query`).
+- **Phase 3 (Store Commerce + `/picker` & `/admin` Slice)** — `0003_mvp1c.sql` + Lean `LangGraph` Meal/Shopping Pack Planner + Store Offers/FEFO/Safe Substitution/Admin BI backend & `/picker` + `/admin` portals
+- **Phase 4 (Logistics + `/dispatch` & `/driver` Slice)** — `0004_mvp1d.sql` + Private Realtime GPS + Hardened PoD OTP + COD Custody backend & `/dispatch` + `/driver` portals
+- **Phase 5 (Final Integration, Full E2E & Public Production Launch)** — Cross-portal E2E tests, RLS/security audit, performance & battery checks, production launch

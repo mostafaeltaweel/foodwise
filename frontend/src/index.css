@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #f96302;
+  --color-brand-soft: #fff3e8;
+  --color-safe: #16a34a;
+  --color-danger: #dc2626;
+  --color-danger-soft: #fef2f2;
+  --color-canvas: #faf8f6;
+  --color-ink: #1e293b;
+  --color-muted: #64748b;
+  --font-sans: "Cairo", "Tajawal", system-ui, sans-serif;
+}
+
+html,
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}

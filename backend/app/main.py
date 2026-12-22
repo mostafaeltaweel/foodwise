@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import psycopg
@@ -24,6 +24,8 @@ from app.schemas import (
     BarcodeLookupResponse,
     ConsumptionDeductionCreate,
     ConsumptionLogOut,
+    CopilotAskRequest,
+    CopilotAskResponse,
     DietaryConstraintCreate,
     DietaryConstraintOut,
     HealthResponse,
@@ -38,11 +40,20 @@ from app.schemas import (
     ProductPriceOut,
     ProfileOut,
     ProfileUpdate,
+    RecipeSearchRequest,
+    RecipeSearchResponse,
 )
 from app.services.barcode import (
     fetch_open_food_facts,
     lookup_barcode_in_db,
     normalize_barcode,
+)
+from app.services.copilot import (
+    compare_items_per_100g,
+    detect_ambiguous_query,
+    fetch_ingredient_nutrition_items,
+    fetch_product_nutrition_items,
+    generate_grounded_copilot_answer,
 )
 from app.services.households import (
     ProfileNotFoundError,
@@ -65,13 +76,24 @@ from app.services.inventory import (
     search_ingredients,
     update_inventory_batch,
 )
+from app.services.rag import (
+    EmbeddingServiceError,
+    build_or_tsquery,
+    embed_query_text,
+    retrieve_hybrid_recipes,
+)
 from app.services.rate_limit import (
     RateLimitExceededError,
+    SlidingWindowRateLimiter,
+    ai_limiter,
     barcode_limiter,
     enforce_ip_rate_limit,
+    enforce_user_rate_limit,
     ingredients_limiter,
 )
 from app.services.units import UnverifiedUnitConversionError
+
+recipe_search_limiter = SlidingWindowRateLimiter(max_requests=30)
 
 
 class InventoryDeductionOut(BaseModel):
@@ -84,6 +106,42 @@ class InventoryDeductionOut(BaseModel):
 def get_db_pool() -> Any:
     """FastAPI dependency returning the active DB pool (overridable in tests)."""
     return db.get_pool()
+
+
+def get_optional_user(
+    settings: Annotated[Settings, Depends(get_settings)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> AuthenticatedUser | None:
+    """Return verified user if Authorization header is sent; None for anonymous callers."""
+    if authorization is None or not authorization.strip():
+        return None
+    return get_current_user(settings=settings, authorization=authorization)
+
+
+def _require_household_auth_precheck(
+    household_id: UUID | None,
+    user: AuthenticatedUser | None,
+) -> None:
+    if household_id is not None and user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required for household-scoped queries",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _load_verified_household_constraints(
+    conn: Any,
+    household_id: UUID,
+) -> list[DietaryConstraintOut]:
+    """Fail closed with 404 if caller is not an active member of `household_id`."""
+    members = list_household_members(conn, household_id)
+    if not members:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Household not found",
+        )
+    return list_dietary_constraints(conn, household_id)
 
 
 def _register_exception_handlers(app: FastAPI) -> None:
@@ -190,8 +248,8 @@ def create_app(
 
     app = FastAPI(
         title="FoodWise AI API",
-        version="0.1.0",
-        description="Egyptian B2B2C smart grocery copilot — MVP 1A",
+        version="0.2.0",
+        description="Egyptian B2B2C smart grocery copilot — Phase 2A (Hybrid RAG & Grounded Copilot)",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -472,6 +530,158 @@ def create_app(
     ) -> ProductPriceOut:
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return submit_user_price_observation(conn, user.id, payload)
+
+    @app.post(
+        "/api/v1/recipes/search",
+        response_model=RecipeSearchResponse,
+        tags=["recipes"],
+    )
+    def post_recipe_search(
+        request: Request,
+        payload: RecipeSearchRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+    ) -> RecipeSearchResponse:
+        if user is not None:
+            enforce_user_rate_limit(user.id, recipe_search_limiter, scope="recipes_search")
+        else:
+            enforce_ip_rate_limit(request, recipe_search_limiter, scope="recipes_search")
+
+        _require_household_auth_precheck(payload.household_id, user)
+
+        # Embed OUTSIDE any DB transaction (zero pool hold during Gemini HTTP call)
+        query_vec: list[float] | None = None
+        if payload.query_text.strip():
+            try:
+                query_vec = embed_query_text(payload.query_text, settings=settings)
+            except EmbeddingServiceError as exc:
+                if build_or_tsquery(payload.query_text) is None and payload.household_id is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Recipe search embedding service temporarily unavailable",
+                    ) from exc
+
+        role = "authenticated" if user is not None else "anon"
+        user_id = user.id if user is not None else None
+        with db.rls_transaction(user_id=user_id, role=role, pool=pool) as conn:
+            constraints: Sequence[DietaryConstraintOut] = ()
+            if payload.household_id is not None:
+                constraints = _load_verified_household_constraints(conn, payload.household_id)
+            result = retrieve_hybrid_recipes(
+                conn,
+                query_text=payload.query_text,
+                query_embedding=query_vec,
+                household_id=payload.household_id,
+                constraints=constraints,
+                target_scope=payload.target_scope,
+                target_member_ids=payload.target_member_ids,
+                cuisine=payload.cuisine,
+                top_k=payload.top_k,
+                near_expiry_days=payload.near_expiry_days,
+                expected_dimensions=settings.embedding_dimensions,
+            )
+        return RecipeSearchResponse.model_validate(result)
+
+    @app.post(
+        "/api/v1/copilot/ask",
+        response_model=CopilotAskResponse,
+        tags=["copilot"],
+    )
+    def post_copilot_ask(
+        request: Request,
+        payload: CopilotAskRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+    ) -> CopilotAskResponse:
+        if user is not None:
+            enforce_user_rate_limit(user.id, ai_limiter, scope="copilot")
+        else:
+            enforce_ip_rate_limit(request, ai_limiter, scope="copilot")
+
+        _require_household_auth_precheck(payload.household_id, user)
+
+        has_comparison_req = bool(
+            payload.compare_ingredient_slugs or payload.compare_product_ids
+        )
+        # Fast short-circuit for vague prompts (0 DB checkouts, 0 embedding/LLM calls)
+        clarifying = detect_ambiguous_query(
+            payload.query_text,
+            has_pantry_context=(payload.household_id is not None),
+            has_comparison=has_comparison_req,
+        )
+        if clarifying is not None:
+            return CopilotAskResponse(
+                answer_ar=clarifying,
+                generation_mode="clarification_needed",
+                model_used=None,
+                needs_clarification=True,
+                clarifying_question_ar=clarifying,
+                recommendations=[],
+                safety_notices_ar=[],
+                excluded_counts_by_state={},
+                comparison=None,
+                citations=[],
+            )
+
+        # Step A: Embed OUTSIDE DB transaction
+        query_vec: list[float] | None = None
+        if payload.query_text.strip():
+            try:
+                query_vec = embed_query_text(payload.query_text, settings=settings)
+            except EmbeddingServiceError:
+                query_vec = None
+
+        # Step B: Short RLS DB transaction (closed BEFORE Gemini LLM generation)
+        role = "authenticated" if user is not None else "anon"
+        user_id = user.id if user is not None else None
+        with db.rls_transaction(user_id=user_id, role=role, pool=pool) as conn:
+            constraints: Sequence[DietaryConstraintOut] = ()
+            if payload.household_id is not None:
+                constraints = _load_verified_household_constraints(conn, payload.household_id)
+            retrieval = retrieve_hybrid_recipes(
+                conn,
+                query_text=payload.query_text,
+                query_embedding=query_vec,
+                household_id=payload.household_id,
+                constraints=constraints,
+                target_scope=payload.target_scope,
+                target_member_ids=payload.target_member_ids,
+                cuisine=payload.cuisine,
+                top_k=payload.top_k,
+                near_expiry_days=payload.near_expiry_days,
+                expected_dimensions=settings.embedding_dimensions,
+            )
+            comparison = None
+            if has_comparison_req:
+                nut_items = []
+                if payload.compare_ingredient_slugs:
+                    nut_items.extend(
+                        fetch_ingredient_nutrition_items(
+                            conn,
+                            payload.compare_ingredient_slugs,
+                            preferred_state=payload.compare_state,
+                        )
+                    )
+                if payload.compare_product_ids:
+                    nut_items.extend(
+                        fetch_product_nutrition_items(conn, payload.compare_product_ids)
+                    )
+                comparison = compare_items_per_100g(
+                    nut_items,
+                    metric=payload.compare_metric,
+                )
+
+        # Step C: Grounded Gemini Structured Outputs OUTSIDE DB transaction
+        answer = generate_grounded_copilot_answer(
+            query_text=payload.query_text,
+            retrieval=retrieval,
+            comparison=comparison,
+            has_pantry_context=(payload.household_id is not None),
+            settings=settings,
+        )
+        return CopilotAskResponse.model_validate(answer)
 
     return app
 

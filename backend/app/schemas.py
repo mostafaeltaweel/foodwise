@@ -65,6 +65,34 @@ DietCode = Literal[
     "halal",
     "diabetic_friendly",
 ]
+TargetScope = Literal["whole_household", "selected_members"]
+AllergenSafetyState = Literal[
+    "SAFE_VERIFIED",
+    "BLOCKED_CONTAINS",
+    "BLOCKED_TRACE",
+    "UNKNOWN",
+    "CONFLICT",
+]
+RetrievalMode = Literal["hybrid", "vector_only", "fts_only", "pantry_only"]
+MeasureStatus = Literal["verified", "taste_only", "unverified"]
+PreparationState = Literal["raw", "cooked", "as_sold"]
+ComparisonMetric = Literal[
+    "protein_100g",
+    "calories_100g",
+    "fiber_100g",
+    "sugar_100g",
+    "fat_100g",
+    "carbs_100g",
+    "sodium_mg_100g",
+    "price_per_100g_egp",
+    "protein_per_100_kcal",
+]
+GenerationMode = Literal[
+    "llm_grounded",
+    "deterministic_fallback",
+    "clarification_needed",
+    "no_safe_match",
+]
 
 
 class _StrictInput(BaseModel):
@@ -378,3 +406,230 @@ class ConsumptionLogOut(_ReadModel):
     estimated_value_egp: Decimal | None = None
     logged_by: UUID
     logged_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A — Hybrid RAG Recipe Search, per_100g Comparison & Copilot
+# ---------------------------------------------------------------------------
+def _validate_household_scope(
+    *,
+    household_id: UUID | None,
+    target_scope: TargetScope,
+    target_member_ids: list[UUID],
+) -> None:
+    if target_member_ids and household_id is None:
+        raise ValueError("household_id is required when target_member_ids is provided")
+    if target_scope == "selected_members":
+        if household_id is None:
+            raise ValueError("household_id is required for target_scope='selected_members'")
+        if not target_member_ids:
+            raise ValueError(
+                "target_member_ids cannot be empty for target_scope='selected_members'"
+            )
+
+
+class RecipeSearchRequest(_StrictInput):
+    """Input payload for Hybrid RAG recipe retrieval with fail-closed safety."""
+
+    query_text: str = Field(default="", max_length=300)
+    household_id: UUID | None = None
+    target_scope: TargetScope = "whole_household"
+    target_member_ids: list[UUID] = Field(default_factory=list, max_length=25)
+    cuisine: str | None = Field(default=None, min_length=1, max_length=60)
+    top_k: int = Field(default=5, ge=1, le=25)
+    near_expiry_days: int = Field(default=3, ge=0, le=30)
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> "RecipeSearchRequest":
+        _validate_household_scope(
+            household_id=self.household_id,
+            target_scope=self.target_scope,
+            target_member_ids=self.target_member_ids,
+        )
+        return self
+
+
+class RecipeCitationOut(_ReadModel):
+    """Mirrors `app.services.rag.RecipeCitation`."""
+
+    recipe_id: UUID
+    slug: str
+    title_ar: str
+    title_en: str
+    source: str
+    source_url: str
+    data_source_id: UUID | None = None
+    license_status: str
+    is_verified: bool
+
+
+class RecipeIngredientLineOut(_ReadModel):
+    """Mirrors `app.services.rag.RecipeIngredientLine`."""
+
+    ingredient_id: UUID
+    slug: str
+    name_ar: str
+    name_en: str
+    quantity: Decimal
+    unit: str
+    canonical_qty: Decimal
+    canonical_unit: CanonicalUnit
+    is_optional: bool
+    display_note: str | None = None
+    measure_status: MeasureStatus
+
+
+class RetrievedRecipeOut(_ReadModel):
+    """Mirrors `app.services.rag.RetrievedRecipe`."""
+
+    recipe_id: UUID
+    slug: str
+    title_ar: str
+    title_en: str
+    cuisine: str | None = None
+    servings: int
+    prep_time_min: int | None = None
+    cook_time_min: int | None = None
+    instructions_ar: str | None = None
+    instructions_en: str | None = None
+    image_url: str | None = None
+    tags: list[str]
+    citation: RecipeCitationOut
+    rrf_score: Decimal
+    vector_rank: int | None = None
+    fts_rank: int | None = None
+    cosine_distance: Decimal | None = None
+    ingredients: list[RecipeIngredientLineOut]
+    matched_pantry_slugs: list[str]
+    near_expiry_matched_slugs: list[str]
+    missing_ingredient_slugs: list[str]
+    pantry_coverage_ratio: Decimal
+    has_unverified_units: bool
+
+
+class ExcludedRecipeDiagnosticOut(_ReadModel):
+    """Mirrors `app.services.rag.ExcludedRecipeDiagnostic`."""
+
+    recipe_id: UUID
+    slug: str
+    title_ar: str
+    title_en: str
+    worst_state: AllergenSafetyState
+    notices_ar: list[str]
+
+
+class RecipeSearchResponse(_ReadModel):
+    """Mirrors `app.services.rag.HybridRetrievalResult`."""
+
+    query_text: str
+    retrieval_mode: RetrievalMode
+    active_allergens: list[AllergenCode]
+    recipes: list[RetrievedRecipeOut]
+    excluded_by_allergen: list[ExcludedRecipeDiagnosticOut]
+    excluded_counts_by_state: dict[str, int]
+    safety_notices_ar: list[str]
+
+
+class NutritionComparisonItemOut(_ReadModel):
+    """Mirrors `app.services.copilot.NutritionComparisonItem`."""
+
+    item_kind: Literal["ingredient", "product"]
+    item_id: UUID
+    slug_or_barcode: str
+    name_ar: str
+    name_en: str
+    state: PreparationState
+    calories_100g: Decimal | None = None
+    protein_100g: Decimal | None = None
+    carbs_100g: Decimal | None = None
+    fat_100g: Decimal | None = None
+    sugar_100g: Decimal | None = None
+    fiber_100g: Decimal | None = None
+    sodium_mg_100g: Decimal | None = None
+    protein_per_100_kcal: Decimal | None = None
+    price_egp: Decimal | None = None
+    price_per_100g_egp: Decimal | None = None
+    price_observed_at: datetime | None = None
+    is_estimated: bool
+    is_verified: bool
+    source_url: str | None = None
+
+
+class Per100gComparisonOut(_ReadModel):
+    """Mirrors `app.services.copilot.Per100gComparisonResult`."""
+
+    metric: ComparisonMetric
+    higher_is_better: bool
+    ranked_items: list[NutritionComparisonItemOut]
+    unranked_items: list[NutritionComparisonItemOut]
+    winner_slug_or_barcode: str | None = None
+    state_mismatch_warning_ar: str | None = None
+    summary_ar: str
+
+
+class GroundedRecipeRecommendationOut(_ReadModel):
+    """Mirrors `app.services.copilot.GroundedRecipeRecommendation`."""
+
+    recipe_id: UUID
+    slug: str
+    title_ar: str
+    title_en: str
+    reason_ar: str
+    source_url: str
+    is_verified_recipe: bool
+    matched_pantry_slugs: list[str]
+    near_expiry_matched_slugs: list[str]
+    missing_ingredient_slugs: list[str]
+    pantry_coverage_ratio: Decimal
+    has_unverified_units: bool
+
+
+class CopilotAskRequest(_StrictInput):
+    """Input payload for grounded Arabic Copilot answers and per-100g comparisons."""
+
+    query_text: str = Field(default="", max_length=500)
+    household_id: UUID | None = None
+    target_scope: TargetScope = "whole_household"
+    target_member_ids: list[UUID] = Field(default_factory=list, max_length=25)
+    cuisine: str | None = Field(default=None, min_length=1, max_length=60)
+    top_k: int = Field(default=5, ge=1, le=10)
+    near_expiry_days: int = Field(default=3, ge=0, le=30)
+    compare_ingredient_slugs: list[str] = Field(default_factory=list, max_length=10)
+    compare_product_ids: list[UUID] = Field(default_factory=list, max_length=10)
+    compare_metric: ComparisonMetric = "protein_100g"
+    compare_state: PreparationState = "raw"
+
+    @field_validator("compare_ingredient_slugs")
+    @classmethod
+    def normalize_compare_slugs(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in values:
+            slug = raw.strip().lower()
+            if not slug:
+                raise ValueError("compare_ingredient_slugs entries cannot be empty")
+            cleaned.append(slug)
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> "CopilotAskRequest":
+        _validate_household_scope(
+            household_id=self.household_id,
+            target_scope=self.target_scope,
+            target_member_ids=self.target_member_ids,
+        )
+        return self
+
+
+class CopilotAskResponse(_ReadModel):
+    """Mirrors `app.services.copilot.CopilotAnswer`."""
+
+    answer_ar: str
+    generation_mode: GenerationMode
+    model_used: str | None = None
+    needs_clarification: bool
+    clarifying_question_ar: str | None = None
+    recommendations: list[GroundedRecipeRecommendationOut]
+    safety_notices_ar: list[str]
+    excluded_counts_by_state: dict[str, int]
+    comparison: Per100gComparisonOut | None = None
+    citations: list[RecipeCitationOut]

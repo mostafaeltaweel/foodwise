@@ -1,0 +1,7 @@
+import { createClient } from "@supabase/supabase-js";
+
+const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+
+// Only the public anon/publishable key is ever shipped to the browser (never service_role).
+export const supabase = url && anon ? createClient(url, anon) : null;
