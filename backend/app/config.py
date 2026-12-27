@@ -42,8 +42,9 @@ class Settings(BaseSettings):
     gemini_embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = Field(default=768, gt=0)
 
-    # External product data source (Open Food Facts)
+    # External product & nutrition data sources (Open Food Facts + USDA FDC)
     open_food_facts_base_url: AnyHttpUrl = AnyHttpUrl("https://world.openfoodfacts.org")
+    usda_fdc_api_key: SecretStr | None = None
     http_timeout_seconds: float = Field(default=10.0, gt=0, le=60.0)
 
     # Browser origins allowed to call FastAPI (comma-separated string or JSON list in env)
@@ -68,7 +69,12 @@ class Settings(BaseSettings):
             raise ValueError("database_url must start with 'postgresql://' or 'postgres://'")
         return SecretStr(raw)
 
-    @field_validator("supabase_anon_key", "supabase_service_role_key", "gemini_api_key")
+    @field_validator(
+        "supabase_anon_key",
+        "supabase_service_role_key",
+        "gemini_api_key",
+        "usda_fdc_api_key",
+    )
     @classmethod
     def validate_non_empty_secret(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None:

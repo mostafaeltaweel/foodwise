@@ -14,11 +14,13 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Phase 2 Frontend & Cloudflare Pages artifacts
+# Phase 2 Frontend & Cloudflare Workers/Pages artifacts
 node_modules/
 dist/
 .next/
 .wrangler/
+*.tsbuildinfo
+.playwright-mcp/
 
 # OS, editor & Office temporary lock files
 .DS_Store

@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -27,6 +28,7 @@ OFF_ESTIMATED_NOTICE = (
     "تقديري - غير مسعّر (بيانات من Open Food Facts؛ يلزم تأكيد السعر وتاريخ الصلاحية)"
 )
 OFF_UNAVAILABLE_NOTICE = "تعذر الاتصال بـ Open Food Facts حالياً؛ يرجى المحاولة لاحقاً"
+OFF_INCOMPLETE_NOTICE = "وجدنا المنتج في Open Food Facts لكن بياناته الأساسية غير مكتملة"
 
 _BARCODE_RE = re.compile(r"^\d{8,32}$")
 _QTY_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|pcs|pc|pieces?)\b", re.IGNORECASE)
@@ -45,7 +47,10 @@ def _quantize_pack(value: Decimal) -> Decimal:
     return value.quantize(_PACK_QUANT, rounding=ROUND_HALF_UP)
 
 
-def _to_canonical_pack(value: Decimal, raw_unit: str) -> tuple[Decimal, CanonicalUnit, Decimal | None]:
+def _to_canonical_pack(
+    value: Decimal,
+    raw_unit: str,
+) -> tuple[Decimal, CanonicalUnit, Decimal | None]:
     unit = raw_unit.strip().lower()
     if unit == "kg":
         grams = _quantize_pack(value * Decimal("1000"))
@@ -96,6 +101,71 @@ def _clean_text(value: Any, *, max_len: int | None = None) -> str | None:
     if not text:
         return None
     return text[:max_len] if max_len is not None else text
+
+
+def _clean_https_url(value: Any) -> str | None:
+    url = _clean_text(value)
+    if not url:
+        return None
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        return None
+    return url
+
+
+def _extract_tags(product_data: Mapping[str, Any], field: str) -> list[str]:
+    raw_tags = product_data.get(field)
+    if not isinstance(raw_tags, list):
+        return []
+    return [cleaned for tag in raw_tags if (cleaned := _clean_text(tag))]
+
+
+def _extract_selected_image_url(
+    product_data: Mapping[str, Any],
+    image_type: str,
+) -> str | None:
+    selected_images = product_data.get("selected_images")
+    image = selected_images.get(image_type) if isinstance(selected_images, Mapping) else None
+    if isinstance(image, Mapping):
+        for size in ("display", "small", "thumb"):
+            localized_urls = image.get(size)
+            if not isinstance(localized_urls, Mapping):
+                continue
+            for language in ("ar", "en"):
+                url = _clean_https_url(localized_urls.get(language))
+                if url:
+                    return url
+            for candidate in localized_urls.values():
+                url = _clean_https_url(candidate)
+                if url:
+                    return url
+
+    # Keep compatibility with older OFF response shapes without synthesizing URLs.
+    for field in (f"image_{image_type}_url", "image_url" if image_type == "front" else ""):
+        if field:
+            url = _clean_https_url(product_data.get(field))
+            if url:
+                return url
+    return None
+
+
+def _has_source_pack_size(product_data: Mapping[str, Any]) -> bool:
+    raw_qty = product_data.get("product_quantity")
+    raw_unit = str(product_data.get("product_quantity_unit") or "").strip().lower()
+    if raw_qty is not None and raw_unit in {"g", "kg", "ml", "l", "pcs", "pc", "piece", "pieces"}:
+        try:
+            if Decimal(str(raw_qty).strip().replace(",", ".")) > Decimal("0"):
+                return True
+        except InvalidOperation:
+            pass
+
+    match = _QTY_RE.search(str(product_data.get("quantity") or ""))
+    if match:
+        try:
+            return Decimal(match.group(1).replace(",", ".")) > Decimal("0")
+        except InvalidOperation:
+            pass
+    return False
 
 
 def _extract_category(product_data: Mapping[str, Any]) -> str:
@@ -166,17 +236,40 @@ def fetch_open_food_facts(
     timeout_seconds: float = 10.0,
     client: httpx.Client | None = None,
 ) -> tuple[ProductOut | None, str | None]:
-    """Query Open Food Facts API v2 and return an unverified, unpriced ProductOut draft."""
+    """Query Open Food Facts API v3 for an unverified, unpriced product draft."""
     clean_base = base_url.rstrip("/")
-    endpoint = f"{clean_base}/api/v2/product/{barcode}.json"
+    endpoint = f"{clean_base}/api/v3/product/{barcode}"
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    params = {
+        "cc": "eg",
+        "lc": "ar",
+        "fields": ",".join(
+            (
+                "product_name",
+                "generic_name",
+                "brands",
+                "categories",
+                "categories_tags",
+                "product_quantity",
+                "product_quantity_unit",
+                "quantity",
+                "ingredients_text",
+                "ingredients_lc",
+                "additives_tags",
+                "allergens_tags",
+                "traces_tags",
+                "selected_images",
+                "photographers_tags",
+            )
+        ),
+    }
 
     try:
         if client is not None:
-            response = client.get(endpoint, headers=headers, timeout=timeout_seconds)
+            response = client.get(endpoint, headers=headers, params=params, timeout=timeout_seconds)
         else:
             with httpx.Client(timeout=timeout_seconds) as managed_client:
-                response = managed_client.get(endpoint, headers=headers)
+                response = managed_client.get(endpoint, headers=headers, params=params)
 
         if response.status_code == 404:
             return None, None
@@ -185,30 +278,47 @@ def fetch_open_food_facts(
     except (httpx.HTTPError, ValueError):
         return None, OFF_UNAVAILABLE_NOTICE
 
-    if not isinstance(payload, Mapping) or payload.get("status") != 1:
+    if not isinstance(payload, Mapping):
+        return None, None
+
+    status_value = payload.get("status")
+    if status_value != 1 and status_value not in {
+        "success",
+        "success_with_warnings",
+        "success_with_errors",
+    }:
         return None, None
 
     product_data = payload.get("product")
     if not isinstance(product_data, Mapping):
         return None, None
 
-    name_ar = (
+    source_name = (
         _clean_text(product_data.get("product_name_ar"), max_len=255)
         or _clean_text(product_data.get("product_name"), max_len=255)
         or _clean_text(product_data.get("generic_name_ar"), max_len=255)
         or _clean_text(product_data.get("generic_name"), max_len=255)
-        or f"منتج ({barcode})"
     )
+    if not source_name:
+        return None, OFF_INCOMPLETE_NOTICE
+
+    name_ar = source_name
     name_en = (
         _clean_text(product_data.get("product_name_en"), max_len=255)
         or _clean_text(product_data.get("product_name"), max_len=255)
     )
     raw_brands = _clean_text(product_data.get("brands"))
     brand = raw_brands.split(",", 1)[0].strip() if raw_brands else None
-    image_url = _clean_text(product_data.get("image_front_url")) or _clean_text(
-        product_data.get("image_url")
-    )
-    pack_value, pack_unit, pack_canonical = parse_off_pack_size(product_data)
+    image_front_url = _extract_selected_image_url(product_data, "front")
+    image_ingredients_url = _extract_selected_image_url(product_data, "ingredients")
+    image_nutrition_url = _extract_selected_image_url(product_data, "nutrition")
+    if _has_source_pack_size(product_data):
+        pack_value, pack_unit, pack_canonical = parse_off_pack_size(product_data)
+    else:
+        pack_value, pack_unit, pack_canonical = None, None, None
+    ingredients_text = _clean_text(product_data.get("ingredients_text"))
+    ingredients_language = _clean_text(product_data.get("ingredients_lc"), max_len=2)
+    photographers = _extract_tags(product_data, "photographers_tags")
 
     product = ProductOut(
         id=None,
@@ -220,8 +330,25 @@ def fetch_open_food_facts(
         pack_size_value=pack_value,
         pack_size_unit=pack_unit,
         pack_size_canonical_g_ml=pack_canonical,
-        is_perishable=False,
-        image_url=image_url,
+        is_perishable=None,
+        image_url=image_front_url,
+        image_front_url=image_front_url,
+        image_ingredients_url=image_ingredients_url,
+        image_nutrition_url=image_nutrition_url,
+        image_license="CC BY-SA" if any(
+            (image_front_url, image_ingredients_url, image_nutrition_url)
+        ) else None,
+        image_attribution=(
+            ", ".join(photographers) if photographers else "Open Food Facts contributors"
+        )
+        if any((image_front_url, image_ingredients_url, image_nutrition_url))
+        else None,
+        ingredients_text=ingredients_text,
+        ingredients_text_en=ingredients_text if ingredients_language == "en" else None,
+        ingredients_text_ar=ingredients_text if ingredients_language == "ar" else None,
+        source_additives_tags=_extract_tags(product_data, "additives_tags"),
+        source_allergens_tags=_extract_tags(product_data, "allergens_tags"),
+        source_traces_tags=_extract_tags(product_data, "traces_tags"),
         data_source="off",
         source_url=f"{clean_base}/product/{barcode}",
         is_estimated=True,

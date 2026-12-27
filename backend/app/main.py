@@ -42,6 +42,10 @@ from app.schemas import (
     ProfileUpdate,
     RecipeSearchRequest,
     RecipeSearchResponse,
+    StoreInventoryReservationOut,
+    StorefrontOfferOut,
+    VoiceTranscribeRequest,
+    VoiceTranscribeResponse,
 )
 from app.services.barcode import (
     fetch_open_food_facts,
@@ -92,8 +96,19 @@ from app.services.rate_limit import (
     ingredients_limiter,
 )
 from app.services.units import UnverifiedUnitConversionError
+from app.services.store_inventory import (
+    StoreInventoryReservationError,
+    reserve_checkout_inventory,
+)
+from app.services.storefront import list_storefront_offers
+from app.services.voice import (
+    VoiceTranscriptionError,
+    VoiceValidationError,
+    transcribe_arabic_audio,
+)
 
 recipe_search_limiter = SlidingWindowRateLimiter(max_requests=30)
+storefront_limiter = SlidingWindowRateLimiter(max_requests=120)
 
 
 class InventoryDeductionOut(BaseModel):
@@ -299,6 +314,31 @@ def create_app(
         enforce_ip_rate_limit(request, ingredients_limiter, scope="ingredients")
         with db.rls_transaction(user_id=None, role="anon", pool=pool) as conn:
             return search_ingredients(conn, query=q, category=category, limit=limit)
+
+    @app.get(
+        "/api/v1/stores/{store_id}/offers",
+        response_model=list[StorefrontOfferOut],
+        tags=["storefront"],
+    )
+    def get_storefront_offers(
+        store_id: UUID,
+        request: Request,
+        pool: Annotated[Any, Depends(get_db_pool)],
+        q: Annotated[str | None, Query(max_length=100)] = None,
+        category: Annotated[str | None, Query(max_length=80)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[StorefrontOfferOut]:
+        enforce_ip_rate_limit(request, storefront_limiter, scope="storefront_offers")
+        with db.rls_transaction(user_id=None, role="anon", pool=pool) as conn:
+            return list_storefront_offers(
+                conn,
+                store_id,
+                query=q,
+                category=category,
+                limit=limit,
+                offset=offset,
+            )
 
     @app.get(
         "/api/v1/products/barcode/{ean}",
@@ -532,6 +572,30 @@ def create_app(
             return submit_user_price_observation(conn, user.id, payload)
 
     @app.post(
+        "/api/v1/orders/{order_id}/checkout",
+        response_model=list[StoreInventoryReservationOut],
+        tags=["orders"],
+    )
+    def post_order_checkout(
+        order_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StoreInventoryReservationOut]:
+        try:
+            with db.backend_write_transaction(user_id=user.id, pool=pool) as conn:
+                reservations = reserve_checkout_inventory(
+                    conn,
+                    actor_user_id=user.id,
+                    order_id=order_id,
+                )
+            return [StoreInventoryReservationOut.model_validate(row) for row in reservations]
+        except StoreInventoryReservationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+    @app.post(
         "/api/v1/recipes/search",
         response_model=RecipeSearchResponse,
         tags=["recipes"],
@@ -682,6 +746,44 @@ def create_app(
             settings=settings,
         )
         return CopilotAskResponse.model_validate(answer)
+
+    @app.post(
+        "/api/v1/voice/transcribe",
+        response_model=VoiceTranscribeResponse,
+        tags=["voice"],
+    )
+    def post_voice_transcribe(
+        request: Request,
+        payload: VoiceTranscribeRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
+        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+    ) -> VoiceTranscribeResponse:
+        if user is not None:
+            enforce_user_rate_limit(user.id, ai_limiter, scope="voice")
+        else:
+            enforce_ip_rate_limit(request, ai_limiter, scope="voice")
+
+        try:
+            result = transcribe_arabic_audio(
+                audio_base64=payload.audio_base64,
+                mime_type=payload.mime_type,
+                settings=settings,
+            )
+        except VoiceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        except VoiceTranscriptionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+
+        return VoiceTranscribeResponse(
+            transcript=result.transcript,
+            model_used=result.model_used,
+        )
 
     return app
 

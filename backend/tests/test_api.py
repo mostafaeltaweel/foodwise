@@ -29,6 +29,10 @@ from app.services.inventory import (
     UnsafeBatchDeductionError,
 )
 from app.services.units import UnverifiedUnitConversionError
+from app.services.store_inventory import (
+    StoreInventoryReservation,
+    StoreInventoryReservationError,
+)
 
 NOW = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
 
@@ -432,3 +436,92 @@ def test_exception_handlers_map_domain_and_postgres_errors(
         assert res.status_code == expected_status
         if isinstance(exc, psycopg.errors.InsufficientPrivilege):
             assert "raw postgres policy name" not in res.json()["detail"]
+
+
+def test_checkout_route_uses_verified_user_and_backend_write_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = AuthenticatedUser(id=uuid4(), email="checkout@example.com")
+    order_id = uuid4()
+    reservation = StoreInventoryReservation(
+        id=uuid4(),
+        order_id=order_id,
+        order_item_id=uuid4(),
+        store_id=uuid4(),
+        store_offer_id=uuid4(),
+        qty=2,
+        expires_at=NOW,
+    )
+    conn = object()
+    observed: dict[str, Any] = {}
+
+    @contextmanager
+    def fake_backend_write_transaction(*, user_id, pool):
+        observed["transaction_user_id"] = user_id
+        observed["pool"] = pool
+        yield conn
+
+    def fake_reserve_checkout_inventory(received_conn, *, actor_user_id, order_id):
+        observed["conn"] = received_conn
+        observed["actor_user_id"] = actor_user_id
+        observed["order_id"] = order_id
+        return (reservation,)
+
+    monkeypatch.setattr(main.db, "backend_write_transaction", fake_backend_write_transaction)
+    monkeypatch.setattr(main, "reserve_checkout_inventory", fake_reserve_checkout_inventory)
+    pool = _FakePool()
+
+    with TestClient(_make_app(pool, user=user)) as client:
+        response = client.post(f"/api/v1/orders/{order_id}/checkout")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": str(reservation.id),
+            "order_id": str(order_id),
+            "order_item_id": str(reservation.order_item_id),
+            "store_id": str(reservation.store_id),
+            "store_offer_id": str(reservation.store_offer_id),
+            "qty": 2,
+            "expires_at": NOW.isoformat().replace("+00:00", "Z"),
+        }
+    ]
+    assert observed == {
+        "transaction_user_id": user.id,
+        "pool": pool,
+        "conn": conn,
+        "actor_user_id": user.id,
+        "order_id": order_id,
+    }
+
+
+def test_checkout_route_maps_reservation_conflict_to_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = AuthenticatedUser(id=uuid4(), email="checkout@example.com")
+
+    @contextmanager
+    def fake_backend_write_transaction(*, user_id, pool):
+        yield object()
+
+    def fail_reservation(*args, **kwargs):
+        raise StoreInventoryReservationError("stock is unavailable")
+
+    monkeypatch.setattr(main.db, "backend_write_transaction", fake_backend_write_transaction)
+    monkeypatch.setattr(main, "reserve_checkout_inventory", fail_reservation)
+
+    with TestClient(_make_app(user=user)) as client:
+        response = client.post(f"/api/v1/orders/{uuid4()}/checkout")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "stock is unavailable"}
+
+
+def test_checkout_route_requires_verified_authentication() -> None:
+    pool = _FakePool()
+
+    with TestClient(_make_app(pool)) as client:
+        response = client.post(f"/api/v1/orders/{uuid4()}/checkout")
+
+    assert response.status_code == 401
+    assert pool.connection_checkouts == 0

@@ -150,15 +150,34 @@ class ProductOut(_ReadModel):
     name_en: str | None = None
     brand: str | None = None
     category: str = Field(min_length=1, max_length=120)
-    pack_size_value: Decimal = Field(gt=0)
-    pack_size_unit: CanonicalUnit
+    pack_size_value: Decimal | None = Field(default=None, gt=0)
+    pack_size_unit: CanonicalUnit | None = None
     pack_size_canonical_g_ml: Decimal | None = Field(default=None, gt=0)
-    is_perishable: bool = False
+    is_perishable: bool | None = None
     image_url: str | None = None
+    image_front_url: str | None = None
+    image_ingredients_url: str | None = None
+    image_nutrition_url: str | None = None
+    image_license: str | None = None
+    image_attribution: str | None = None
+    ingredients_text: str | None = None
+    ingredients_text_en: str | None = None
+    ingredients_text_ar: str | None = None
+    source_additives_tags: list[str] = Field(default_factory=list)
+    source_allergens_tags: list[str] = Field(default_factory=list)
+    source_traces_tags: list[str] = Field(default_factory=list)
     data_source: ProductDataSource
     source_url: str | None = None
     is_estimated: bool = False
     is_verified: bool = False
+
+    @model_validator(mode="after")
+    def validate_pack_size_pair(self) -> "ProductOut":
+        if (self.pack_size_value is None) != (self.pack_size_unit is None):
+            raise ValueError("pack_size_value and pack_size_unit must both be present or both be null")
+        if self.pack_size_value is None and self.pack_size_canonical_g_ml is not None:
+            raise ValueError("pack_size_canonical_g_ml requires a known pack size")
+        return self
 
 
 class ProductPriceCreate(_StrictInput):
@@ -357,6 +376,7 @@ class InventoryBatchOut(_ReadModel):
     id: UUID
     household_id: UUID
     ingredient_id: UUID
+    ingredient_name_ar: str | None = None
     product_id: UUID | None = None
     quantity: Decimal = Field(ge=0)
     unit: str
@@ -406,6 +426,34 @@ class ConsumptionLogOut(_ReadModel):
     estimated_value_egp: Decimal | None = None
     logged_by: UUID
     logged_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Context 3 — Store Commerce & Checkout
+# ---------------------------------------------------------------------------
+class StoreInventoryReservationOut(_ReadModel):
+    """Provisional stock hold returned when checkout reserves store inventory."""
+
+    id: UUID
+    order_id: UUID
+    order_item_id: UUID
+    store_id: UUID
+    store_offer_id: UUID
+    qty: int = Field(gt=0)
+    expires_at: datetime | None = None
+
+
+class StorefrontOfferOut(_ReadModel):
+    """Customer-safe product offer with final sell price and sellable quantity."""
+
+    store_offer_id: UUID
+    store_id: UUID
+    product: ProductOut
+    price_egp: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    markdown_pct: Decimal = Field(ge=0, le=100, max_digits=5, decimal_places=2)
+    sell_price_egp: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    sellable_qty: int = Field(gt=0)
+    last_updated: datetime
 
 
 # ---------------------------------------------------------------------------
@@ -633,3 +681,17 @@ class CopilotAskResponse(_ReadModel):
     excluded_counts_by_state: dict[str, int]
     comparison: Per100gComparisonOut | None = None
     citations: list[RecipeCitationOut]
+
+
+class VoiceTranscribeRequest(_StrictInput):
+    """Base64-encoded short microphone clip for Arabic speech-to-text."""
+
+    audio_base64: str = Field(min_length=8, max_length=2_800_000)
+    mime_type: str = Field(default="audio/webm", min_length=5, max_length=80)
+
+
+class VoiceTranscribeResponse(_ReadModel):
+    """Transcribed Arabic text from a short microphone recording."""
+
+    transcript: str
+    model_used: str

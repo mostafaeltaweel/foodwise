@@ -28,11 +28,18 @@ from app.services.units import (
 EDIBLE_CONSUMPTION_EVENTS: frozenset[str] = frozenset({"cooked", "consumed_raw"})
 
 _VIEW_COLUMNS = """
-    id, household_id, ingredient_id, product_id,
+    id, household_id, ingredient_id, ingredient_name_ar, product_id,
     quantity, unit, canonical_qty, canonical_unit,
     purchased_at, expires_at, storage_location, opened_at, is_opened,
     identity_confidence, verification_status, source,
     derived_expiry_status, days_until_expiry, created_at, updated_at
+"""
+
+_INVENTORY_STATUS_SOURCE = """
+    SELECT inventory_status.*, ingredient.name_ar AS ingredient_name_ar
+    FROM public.v_user_inventory_status AS inventory_status
+    LEFT JOIN public.ingredients AS ingredient
+        ON ingredient.id = inventory_status.ingredient_id
 """
 
 _INGREDIENT_COLUMNS = """
@@ -125,7 +132,7 @@ def list_household_inventory(
     rows = conn.execute(
         f"""
         SELECT {_VIEW_COLUMNS}
-        FROM public.v_user_inventory_status
+        FROM ({_INVENTORY_STATUS_SOURCE}) AS inventory_status
         WHERE household_id = %s
         ORDER BY opened_at ASC NULLS LAST, expires_at ASC NULLS LAST, created_at ASC
         """,
@@ -199,7 +206,7 @@ def add_inventory_batch(
     view_row = conn.execute(
         f"""
         SELECT {_VIEW_COLUMNS}
-        FROM public.v_user_inventory_status
+        FROM ({_INVENTORY_STATUS_SOURCE}) AS inventory_status
         WHERE id = %s AND household_id = %s
         LIMIT 1
         """,
@@ -243,7 +250,7 @@ def update_inventory_batch(
     view_row = conn.execute(
         f"""
         SELECT {_VIEW_COLUMNS}
-        FROM public.v_user_inventory_status
+        FROM ({_INVENTORY_STATUS_SOURCE}) AS inventory_status
         WHERE id = %s AND household_id = %s
         LIMIT 1
         """,
@@ -396,7 +403,7 @@ def deduct_inventory_batch(
     view_row = conn.execute(
         f"""
         SELECT {_VIEW_COLUMNS}
-        FROM public.v_user_inventory_status
+        FROM ({_INVENTORY_STATUS_SOURCE}) AS inventory_status
         WHERE id = %s AND household_id = %s
         LIMIT 1
         """,

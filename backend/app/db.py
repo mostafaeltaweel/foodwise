@@ -21,6 +21,7 @@ from app.config import Settings, get_settings
 RlsRole = Literal["authenticated", "anon"]
 ALLOWED_RLS_ROLES: frozenset[str] = frozenset({"authenticated", "anon"})
 _RESERVED_JWT_CLAIMS: frozenset[str] = frozenset({"sub", "role"})
+BACKEND_WRITE_ROLE = "foodwise_backend"
 
 _pool: ConnectionPool | None = None
 
@@ -101,12 +102,49 @@ def db_transaction(
 ) -> Iterator[psycopg.Connection[dict[str, Any]]]:
     """Open an ACID transaction for system/catalog queries (no RLS role switch).
 
-    WARNING: For any user- or household-scoped query, use `rls_transaction()`
-    so PostgreSQL Row-Level Security is strictly enforced.
+    User- and household-scoped reads should use `rls_transaction()`. Commerce
+    writes must use `backend_write_transaction()` so they run with the limited
+    `foodwise_backend` role and the verified actor's RLS context.
     """
     active_pool = pool or get_pool()
     with active_pool.connection() as conn:
         with conn.transaction():
+            yield conn
+
+
+@contextmanager
+def backend_write_transaction(
+    *,
+    user_id: UUID,
+    pool: ConnectionPool | None = None,
+) -> Iterator[psycopg.Connection[dict[str, Any]]]:
+    """Open a transaction as the restricted commerce writer for one verified user.
+
+    The caller must pass the UUID returned by the verified FastAPI auth
+    dependency. The database login must be allowed to `SET ROLE
+    foodwise_backend`. The custom role does not bypass RLS, so commerce policies
+    scope every read and write to this transaction-local `auth.uid()` value.
+    Role and claims automatically reset on commit or rollback before the pooled
+    connection is reused.
+    """
+    claims_json, sub_claim = _build_rls_claims(
+        user_id=user_id,
+        role="authenticated",
+    )
+    active_pool = pool or get_pool()
+
+    with active_pool.connection() as conn:
+        with conn.transaction():
+            conn.execute(
+                sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(BACKEND_WRITE_ROLE))
+            )
+            conn.execute(
+                "SELECT "
+                "set_config('request.jwt.claims', %s, true), "
+                "set_config('request.jwt.claim.sub', %s, true), "
+                "set_config('request.jwt.claim.role', %s, true)",
+                (claims_json, sub_claim, "authenticated"),
+            )
             yield conn
 
 
