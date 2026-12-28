@@ -160,7 +160,7 @@ def test_checkout_open_cart_computes_exact_decimal_totals_and_hides_cost() -> No
                 "lat": Decimal("29.960000"),
                 "lng": Decimal("31.250000"),
             }
-        elif "FROM public.store_settings" in sql:
+        elif "FROM public.v_public_stores" in sql:
             res.fetchone.return_value = {"customer_delivery_fee_egp": Decimal("25.00")}
         elif "INSERT INTO public.orders" in sql:
             # Verify gross=200.00, delivery=25.00, payable=205.00 (200 - 20 markdown + 25)

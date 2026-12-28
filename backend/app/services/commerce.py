@@ -65,9 +65,9 @@ def _compute_sell_price(price_egp: Decimal, markdown_pct: Decimal) -> Decimal:
 def _get_store_delivery_fee(conn: Any, store_id: UUID) -> Decimal:
     row = conn.execute(
         """
-        SELECT customer_delivery_fee_egp
-        FROM public.store_settings
-        WHERE store_id = %s
+        SELECT delivery_fee_egp AS customer_delivery_fee_egp
+        FROM public.v_public_stores
+        WHERE id = %s
         LIMIT 1
         """,
         (store_id,),
@@ -81,15 +81,9 @@ def list_public_stores_with_settings(conn: Any) -> list[PublicStoreOut]:
     """Return active stores with their customer delivery fee (safe for anon & auth)."""
     rows = conn.execute(
         """
-        SELECT
-            s.id,
-            s.name_ar,
-            s.name_en,
-            COALESCE(ss.customer_delivery_fee_egp, 0.00) AS delivery_fee_egp
-        FROM public.stores s
-        LEFT JOIN public.store_settings ss ON ss.store_id = s.id
-        WHERE s.is_active = true
-        ORDER BY s.name_ar ASC, s.id ASC
+        SELECT id, name_ar, name_en, delivery_fee_egp
+        FROM public.v_public_stores
+        ORDER BY name_ar ASC, id ASC
         """
     ).fetchall()
     return [PublicStoreOut.model_validate(row) for row in rows]
