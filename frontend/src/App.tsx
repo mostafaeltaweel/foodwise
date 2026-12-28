@@ -52,7 +52,8 @@ import { supabase } from "./lib/supabase";
 
 type Tab = "copilot" | "search" | "shopping" | "inventory" | "barcode" | "account";
 type HouseholdLoadState = "idle" | "loading" | "ready" | "error";
-type AuthMode = "sign-in" | "sign-up";
+type AuthMode = "sign-in" | "sign-up" | "forgot";
+type AuthBannerState = { tone: "danger" | "ok" | "warn"; text: string };
 
 interface BarcodeInventoryPrefill {
   product?: Product | null;
@@ -189,7 +190,15 @@ function useBackendWarmup() {
 function authErrorMessage(message: string): string {
   const normalized = message.toLowerCase();
   if (normalized.includes("invalid login credentials")) return "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
-  if (normalized.includes("already registered") || normalized.includes("user exists")) return "هذا البريد مرتبط بحساب بالفعل. اختر تسجيل الدخول.";
+  if (normalized.includes("email not confirmed")) {
+    return "لم يتم تأكيد بريدك الإلكتروني بعد. افتح رسالة التأكيد أو اضغط «إعادة إرسال رسالة التأكيد».";
+  }
+  if (normalized.includes("already registered") || normalized.includes("user exists")) {
+    return "هذا البريد مرتبط بحساب بالفعل. اختر تسجيل الدخول.";
+  }
+  if (normalized.includes("same password") || normalized.includes("different from the old password")) {
+    return "اختر كلمة مرور جديدة مختلفة عن كلمة المرور الحالية.";
+  }
   if (normalized.includes("password") && (normalized.includes("weak") || normalized.includes("short"))) {
     return "كلمة المرور لا تحقق الحد الأدنى المطلوب. استخدم 8 أحرف على الأقل.";
   }
@@ -199,15 +208,178 @@ function authErrorMessage(message: string): string {
   return "تعذر إكمال الطلب. راجع البيانات أو حاول مرة أخرى بعد قليل.";
 }
 
-function AuthBox({ session }: { session: Session | null }) {
+function AuthBox({
+  session,
+  isPasswordRecovery,
+  authBanner,
+  onClearAuthBanner,
+  onRecoveryComplete,
+}: {
+  session: Session | null;
+  isPasswordRecovery: boolean;
+  authBanner: AuthBannerState | null;
+  onClearAuthBanner: () => void;
+  onRecoveryComplete: (message: string) => void;
+}) {
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "danger" | "ok" | "warn"; text: string } | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendEmail, setResendEmail] = useState<string | null>(null);
+  const [showRepeatedSignupActions, setShowRepeatedSignupActions] = useState(false);
+  const [feedback, setFeedback] = useState<AuthBannerState | null>(null);
+  const [passwordChangeFeedback, setPasswordChangeFeedback] = useState<AuthBannerState | null>(null);
 
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setFeedback(null);
+    setShowRepeatedSignupActions(false);
+    setResendEmail(null);
+    onClearAuthBanner();
+  };
+
+  const handleResendConfirmation = async (targetEmail: string) => {
+    if (!supabase || !targetEmail.trim()) return;
+    setResendBusy(true);
+    setFeedback(null);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: targetEmail.trim(),
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) {
+        setFeedback({ tone: "danger", text: authErrorMessage(error.message) });
+      } else {
+        setFeedback({
+          tone: "ok",
+          text: "أعدنا إرسال رسالة التأكيد إلى بريدك الإلكتروني. راجع الوارد أو مجلد الرسائل غير المرغوب فيها.",
+        });
+      }
+    } catch {
+      setFeedback({ tone: "danger", text: "تعذر إعادة إرسال الرسالة الآن. حاول بعد قليل." });
+    } finally {
+      setResendBusy(false);
+    }
+  };
+
+  const handlePasswordUpdate = async (event: FormEvent<HTMLFormElement>, isRecovery: boolean) => {
+    event.preventDefault();
+    if (isRecovery) {
+      setFeedback(null);
+    } else {
+      setPasswordChangeFeedback(null);
+    }
+    if (!supabase) {
+      const errState: AuthBannerState = { tone: "danger", text: "إعداد تسجيل الدخول غير مكتمل حاليًا." };
+      if (isRecovery) setFeedback(errState);
+      else setPasswordChangeFeedback(errState);
+      return;
+    }
+    if (newPassword.length < 8) {
+      const errState: AuthBannerState = { tone: "danger", text: "استخدم كلمة مرور من 8 أحرف على الأقل." };
+      if (isRecovery) setFeedback(errState);
+      else setPasswordChangeFeedback(errState);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      const errState: AuthBannerState = { tone: "danger", text: "كلمتا المرور غير متطابقتين." };
+      if (isRecovery) setFeedback(errState);
+      else setPasswordChangeFeedback(errState);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        const errState: AuthBannerState = { tone: "danger", text: authErrorMessage(error.message) };
+        if (isRecovery) setFeedback(errState);
+        else setPasswordChangeFeedback(errState);
+      } else {
+        setNewPassword("");
+        setConfirmNewPassword("");
+        if (isRecovery) {
+          onRecoveryComplete("تم تحديث كلمة المرور بنجاح.");
+        } else {
+          setPasswordChangeFeedback({ tone: "ok", text: "تم تحديث كلمة المرور بنجاح." });
+        }
+      }
+    } catch {
+      const errState: AuthBannerState = { tone: "danger", text: "تعذر تحديث كلمة المرور الآن. حاول مرة أخرى." };
+      if (isRecovery) setFeedback(errState);
+      else setPasswordChangeFeedback(errState);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Flow A: Password recovery link clicked from email
+  if (isPasswordRecovery) {
+    return (
+      <section className="fw-card mx-auto w-full max-w-xl space-y-5 p-6 sm:p-8">
+        <div className="space-y-1.5">
+          <h2 className="text-2xl font-extrabold">تعيين كلمة مرور جديدة</h2>
+          <p className="text-sm text-muted">اختر كلمة مرور جديدة قوية لحسابك (8 أحرف على الأقل).</p>
+        </div>
+        {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
+        <form onSubmit={(event) => void handlePasswordUpdate(event, true)} className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="recovery-new-password" className="block text-sm font-bold">كلمة المرور الجديدة</label>
+            <div className="flex gap-2">
+              <input
+                id="recovery-new-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                className="min-h-12 min-w-0 flex-1 rounded-xl border bg-white px-4"
+                placeholder="8 أحرف على الأقل"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                onClick={() => setShowPassword((visible) => !visible)}
+                className="min-h-12 rounded-xl border bg-surface-subtle/60 px-4 text-sm font-bold text-muted hover:text-ink"
+              >
+                {showPassword ? "إخفاء" : "إظهار"}
+              </button>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="recovery-confirm-password" className="block text-sm font-bold">تأكيد كلمة المرور الجديدة</label>
+            <input
+              id="recovery-confirm-password"
+              type={showPassword ? "text" : "password"}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              className="min-h-12 w-full rounded-xl border bg-white px-4"
+              value={confirmNewPassword}
+              onChange={(event) => setConfirmNewPassword(event.target.value)}
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={busy || !supabase}
+            className="min-h-12 w-full rounded-xl bg-brand px-5 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+          >
+            {busy ? "جاري الحفظ..." : "حفظ كلمة المرور الجديدة"}
+          </button>
+        </form>
+        {feedback && <Banner tone={feedback.tone}>{feedback.text}</Banner>}
+      </section>
+    );
+  }
+
+  // Flow B: Signed-in account card with in-app password change
   if (session) {
     return (
       <section className="fw-card mx-auto w-full max-w-2xl space-y-5 p-6 sm:p-8">
@@ -218,9 +390,63 @@ function AuthBox({ session }: { session: Session | null }) {
           <h2 className="text-xl font-extrabold">حسابك المسجّل</h2>
           <p className="text-sm text-muted">أنت متصل الآن بحساب أسرتك.</p>
         </div>
+        {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
         <p className="rounded-2xl bg-surface-subtle px-4 py-3 font-mono text-sm font-semibold" dir="ltr">
           {session.user.email}
         </p>
+
+        <details className="rounded-2xl border bg-canvas/55 p-4">
+          <summary className="cursor-pointer text-sm font-bold text-ink hover:text-brand">
+            تغيير كلمة المرور
+          </summary>
+          <form onSubmit={(event) => void handlePasswordUpdate(event, false)} className="mt-4 space-y-3">
+            <div className="space-y-1.5">
+              <label htmlFor="account-new-password" className="block text-xs font-bold">كلمة المرور الجديدة</label>
+              <div className="flex gap-2">
+                <input
+                  id="account-new-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border bg-white px-3.5 text-sm"
+                  placeholder="8 أحرف على الأقل"
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  className="min-h-11 rounded-xl border bg-white px-3.5 text-xs font-bold text-muted hover:text-ink"
+                >
+                  {showPassword ? "إخفاء" : "إظهار"}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="account-confirm-password" className="block text-xs font-bold">تأكيد كلمة المرور الجديدة</label>
+              <input
+                id="account-confirm-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                className="min-h-11 w-full rounded-xl border bg-white px-3.5 text-sm"
+                value={confirmNewPassword}
+                onChange={(event) => setConfirmNewPassword(event.target.value)}
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy || !supabase}
+              className="min-h-11 w-full rounded-xl bg-brand px-4 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-50"
+            >
+              {busy ? "جاري الحفظ..." : "حفظ كلمة المرور الجديدة"}
+            </button>
+            {passwordChangeFeedback && <Banner tone={passwordChangeFeedback.tone}>{passwordChangeFeedback.text}</Banner>}
+          </form>
+        </details>
+
         <button
           type="button"
           className="min-h-11 rounded-xl border border-danger/40 bg-danger-soft/50 px-5 text-sm font-bold text-danger hover:bg-danger hover:text-white disabled:opacity-50"
@@ -229,25 +455,55 @@ function AuthBox({ session }: { session: Session | null }) {
             if (!supabase) return;
             setBusy(true);
             setFeedback(null);
+            onClearAuthBanner();
             const { error } = await supabase.auth.signOut();
             setFeedback(error ? { tone: "danger", text: authErrorMessage(error.message) } : null);
             setBusy(false);
           }}
         >
-          {busy ? "جاري تسجيل الخروج…" : "تسجيل الخروج"}
+          {busy ? "جاري تسجيل الخروج..." : "تسجيل الخروج"}
         </button>
         {feedback && <Banner tone={feedback.tone}>{feedback.text}</Banner>}
       </section>
     );
   }
 
+  // Flow C: Unauthenticated sign-in / sign-up / forgot-password modes
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFeedback(null);
+    setShowRepeatedSignupActions(false);
+    setResendEmail(null);
+    onClearAuthBanner();
     if (!supabase) {
       setFeedback({ tone: "danger", text: "إعداد تسجيل الدخول غير مكتمل. تواصل مع مسؤول النظام." });
       return;
     }
+
+    const cleanEmail = email.trim();
+
+    if (mode === "forgot") {
+      setBusy(true);
+      try {
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: window.location.origin,
+        });
+        if (error) {
+          setFeedback({ tone: "danger", text: authErrorMessage(error.message) });
+        } else {
+          setFeedback({
+            tone: "ok",
+            text: "إذا كان البريد مسجلًا لدينا، أرسلنا رابط إعادة تعيين كلمة المرور. افتح الرابط من بريدك (راجع أيضًا مجلد الرسائل غير المرغوب فيها).",
+          });
+        }
+      } catch {
+        setFeedback({ tone: "danger", text: "تعذر الاتصال بخدمة الحسابات. تحقق من اتصالك وحاول مرة أخرى." });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (mode === "sign-up" && password !== confirmPassword) {
       setFeedback({ tone: "danger", text: "كلمتا المرور غير متطابقتين." });
       return;
@@ -255,20 +511,48 @@ function AuthBox({ session }: { session: Session | null }) {
 
     setBusy(true);
     try {
-      const result = mode === "sign-in"
-        ? await supabase.auth.signInWithPassword({ email: email.trim(), password })
-        : await supabase.auth.signUp({ email: email.trim(), password });
-      if (result.error) {
-        setFeedback({ tone: "danger", text: authErrorMessage(result.error.message) });
-      } else if (mode === "sign-up") {
-        setPassword("");
-        setConfirmPassword("");
-        setFeedback({
-          tone: "ok",
-          text: result.data.session
-            ? "تم إنشاء الحساب وتسجيل الدخول."
-            : "تم إنشاء الحساب. تحقق من بريدك الإلكتروني لتأكيده قبل تسجيل الدخول.",
+      if (mode === "sign-in") {
+        const result = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+        if (result.error) {
+          setFeedback({ tone: "danger", text: authErrorMessage(result.error.message) });
+          if (result.error.message.toLowerCase().includes("email not confirmed")) {
+            setResendEmail(cleanEmail);
+          }
+        }
+      } else {
+        const result = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: { emailRedirectTo: window.location.origin },
         });
+        if (result.error) {
+          setFeedback({ tone: "danger", text: authErrorMessage(result.error.message) });
+        } else if (
+          result.data.user &&
+          Array.isArray(result.data.user.identities) &&
+          result.data.user.identities.length === 0
+        ) {
+          // Supabase returns error:null with empty identities[] on repeated signup of an existing email.
+          setPassword("");
+          setConfirmPassword("");
+          setShowRepeatedSignupActions(true);
+          setFeedback({
+            tone: "warn",
+            text: "هذا البريد مسجّل بالفعل. سجّل الدخول مباشرة أو استخدم «نسيت كلمة المرور؟» لإعادة تعيينها.",
+          });
+        } else {
+          setPassword("");
+          setConfirmPassword("");
+          if (result.data.session) {
+            setFeedback({ tone: "ok", text: "تم إنشاء الحساب وتسجيل الدخول." });
+          } else {
+            setResendEmail(cleanEmail);
+            setFeedback({
+              tone: "ok",
+              text: "تم إرسال رسالة التأكيد إلى بريدك الإلكتروني. افتح الرابط لتفعيل الحساب.",
+            });
+          }
+        }
       }
     } catch {
       setFeedback({ tone: "danger", text: "تعذر الاتصال بخدمة الحسابات. تحقق من اتصالك وحاول مرة أخرى." });
@@ -280,28 +564,39 @@ function AuthBox({ session }: { session: Session | null }) {
   return (
     <section className="fw-card mx-auto w-full max-w-xl space-y-6 p-6 sm:p-8">
       <div className="space-y-1.5">
-        <h2 className="text-2xl font-extrabold">تسجيل الدخول</h2>
-        <p className="text-sm text-muted">لحفظ مخزون أسرتك وقيود الحساسية.</p>
+        <h2 className="text-2xl font-extrabold">
+          {mode === "forgot" ? "إعادة تعيين كلمة المرور" : mode === "sign-up" ? "إنشاء حساب جديد" : "تسجيل الدخول"}
+        </h2>
+        <p className="text-sm text-muted">
+          {mode === "forgot"
+            ? "أدخل بريدك الإلكتروني وسنرسل لك رابطًا لتعيين كلمة مرور جديدة."
+            : "لحفظ مخزون أسرتك وقيود الحساسية."}
+        </p>
       </div>
       {!supabase && <Banner tone="danger">إعداد تسجيل الدخول غير مكتمل حاليًا.</Banner>}
-      <div className="grid grid-cols-2 gap-2 rounded-2xl bg-surface-subtle p-1.5">
-        <button
-          type="button"
-          aria-pressed={mode === "sign-in"}
-          onClick={() => { setMode("sign-in"); setFeedback(null); }}
-          className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-in" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
-        >
-          تسجيل الدخول
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === "sign-up"}
-          onClick={() => { setMode("sign-up"); setFeedback(null); }}
-          className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-up" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
-        >
-          حساب جديد
-        </button>
-      </div>
+      {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
+
+      {mode !== "forgot" && (
+        <div className="grid grid-cols-2 gap-2 rounded-2xl bg-surface-subtle p-1.5">
+          <button
+            type="button"
+            aria-pressed={mode === "sign-in"}
+            onClick={() => switchMode("sign-in")}
+            className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-in" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
+          >
+            تسجيل الدخول
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "sign-up"}
+            onClick={() => switchMode("sign-up")}
+            className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-up" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
+          >
+            حساب جديد
+          </button>
+        </div>
+      )}
+
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-1.5">
           <label htmlFor="auth-email" className="block text-sm font-bold">البريد الإلكتروني</label>
@@ -316,30 +611,45 @@ function AuthBox({ session }: { session: Session | null }) {
             onChange={(event) => setEmail(event.target.value)}
           />
         </div>
-        <div className="space-y-1.5">
-          <label htmlFor="auth-password" className="block text-sm font-bold">كلمة المرور</label>
-          <div className="flex gap-2">
-            <input
-              id="auth-password"
-              type={showPassword ? "text" : "password"}
-              required
-              minLength={mode === "sign-up" ? 8 : undefined}
-              autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
-              className="min-h-12 min-w-0 flex-1 rounded-xl border bg-white px-4"
-              placeholder={mode === "sign-up" ? "8 أحرف على الأقل" : "أدخل كلمة المرور"}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-            <button
-              type="button"
-              aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
-              onClick={() => setShowPassword((visible) => !visible)}
-              className="min-h-12 rounded-xl border bg-surface-subtle/60 px-4 text-sm font-bold text-muted hover:text-ink"
-            >
-              {showPassword ? "إخفاء" : "إظهار"}
-            </button>
+
+        {mode !== "forgot" && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="auth-password" className="block text-sm font-bold">كلمة المرور</label>
+              {mode === "sign-in" && (
+                <button
+                  type="button"
+                  onClick={() => switchMode("forgot")}
+                  className="text-xs font-bold text-brand hover:underline"
+                >
+                  نسيت كلمة المرور؟
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="auth-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={mode === "sign-up" ? 8 : undefined}
+                autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
+                className="min-h-12 min-w-0 flex-1 rounded-xl border bg-white px-4"
+                placeholder={mode === "sign-up" ? "8 أحرف على الأقل" : "أدخل كلمة المرور"}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                onClick={() => setShowPassword((visible) => !visible)}
+                className="min-h-12 rounded-xl border bg-surface-subtle/60 px-4 text-sm font-bold text-muted hover:text-ink"
+              >
+                {showPassword ? "إخفاء" : "إظهار"}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
+
         {mode === "sign-up" && (
           <div className="space-y-1.5">
             <label htmlFor="auth-confirm-password" className="block text-sm font-bold">تأكيد كلمة المرور</label>
@@ -355,15 +665,63 @@ function AuthBox({ session }: { session: Session | null }) {
             />
           </div>
         )}
+
         <button
           type="submit"
           disabled={busy || !supabase}
           className="min-h-12 w-full rounded-xl bg-brand px-5 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {busy ? "جاري المعالجة…" : mode === "sign-in" ? "تسجيل الدخول" : "إنشاء الحساب"}
+          {busy
+            ? "جاري المعالجة..."
+            : mode === "forgot"
+              ? "إرسال رابط إعادة التعيين"
+              : mode === "sign-in"
+                ? "تسجيل الدخول"
+                : "إنشاء الحساب"}
         </button>
+
+        {mode === "forgot" && (
+          <button
+            type="button"
+            onClick={() => switchMode("sign-in")}
+            className="min-h-10 w-full text-sm font-bold text-muted hover:text-brand"
+          >
+            العودة لتسجيل الدخول
+          </button>
+        )}
       </form>
+
       {feedback && <Banner tone={feedback.tone}>{feedback.text}</Banner>}
+
+      {showRepeatedSignupActions && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => switchMode("sign-in")}
+            className="min-h-10 flex-1 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
+          >
+            تسجيل الدخول
+          </button>
+          <button
+            type="button"
+            onClick={() => switchMode("forgot")}
+            className="min-h-10 flex-1 rounded-xl border border-brand px-4 text-xs font-bold text-brand hover:bg-brand-soft"
+          >
+            نسيت كلمة المرور؟
+          </button>
+        </div>
+      )}
+
+      {resendEmail && (
+        <button
+          type="button"
+          disabled={resendBusy || !supabase}
+          onClick={() => void handleResendConfirmation(resendEmail)}
+          className="min-h-10 w-full rounded-xl border border-brand/40 bg-brand-soft/60 px-4 text-xs font-bold text-brand hover:bg-brand hover:text-white disabled:opacity-50"
+        >
+          {resendBusy ? "جاري الإرسال..." : "لم تصلك الرسالة؟ إعادة إرسال رسالة التأكيد"}
+        </button>
+      )}
     </section>
   );
 }
@@ -2554,6 +2912,8 @@ export default function App() {
   const warm = useBackendWarmup();
   const [tab, setTab] = useState<Tab>("copilot");
   const [session, setSession] = useState<Session | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [householdName, setHouseholdName] = useState("");
   const [householdLoadState, setHouseholdLoadState] = useState<HouseholdLoadState>("idle");
@@ -2652,8 +3012,61 @@ export default function App() {
 
   useEffect(() => {
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const rawHash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(rawHash);
+    const urlError = hashParams.get("error") ?? searchParams.get("error");
+    const urlErrorCode = hashParams.get("error_code") ?? searchParams.get("error_code");
+    const urlAuthType = hashParams.get("type") ?? searchParams.get("type");
+    const hasAuthCallback = Boolean(
+      urlAuthType || hashParams.get("access_token") || searchParams.get("code"),
+    );
+
+    const clearUrl = () => {
+      if (window.location.search || window.location.hash) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    };
+
+    if (urlError || urlErrorCode) {
+      setTab("account");
+      setAuthBanner({
+        tone: "danger",
+        text: "رابط التأكيد أو الاستعادة غير صالح أو استُخدم مسبقًا. إذا أكّدت بريدك سابقًا جرّب تسجيل الدخول مباشرة، أو اطلب رابطًا جديدًا.",
+      });
+      clearUrl();
+    } else if (urlAuthType === "recovery") {
+      setIsPasswordRecovery(true);
+      setTab("account");
+    }
+
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      if (data.session && hasAuthCallback && !urlError && !urlErrorCode) {
+        if (urlAuthType === "signup" || urlAuthType === "email") {
+          setTab("account");
+          setAuthBanner({ tone: "ok", text: "تم تأكيد بريدك الإلكتروني وتسجيل دخولك بنجاح." });
+        }
+        clearUrl();
+      }
+    });
+
+    const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      setSession(nextSession);
+      if (event === "PASSWORD_RECOVERY") {
+        setIsPasswordRecovery(true);
+        setTab("account");
+        setAuthBanner({ tone: "warn", text: "أدخل كلمة مرور جديدة لحسابك الآن." });
+        clearUrl();
+      } else if (event === "SIGNED_IN" && hasAuthCallback && urlAuthType !== "recovery") {
+        if (urlAuthType === "signup" || urlAuthType === "email") {
+          setTab("account");
+          setAuthBanner({ tone: "ok", text: "تم تأكيد بريدك الإلكتروني وتسجيل دخولك بنجاح." });
+        }
+        clearUrl();
+      }
+    });
     return () => data.subscription.unsubscribe();
   }, []);
 
@@ -2933,7 +3346,16 @@ export default function App() {
       <main className="flex-1">
         {tab === "account" && (
           <div className="fw-enter space-y-6">
-            <AuthBox session={session} />
+            <AuthBox
+              session={session}
+              isPasswordRecovery={isPasswordRecovery}
+              authBanner={authBanner}
+              onClearAuthBanner={() => setAuthBanner(null)}
+              onRecoveryComplete={(message) => {
+                setIsPasswordRecovery(false);
+                setAuthBanner({ tone: "ok", text: message });
+              }}
+            />
 
             {token && profile && (
               <section className="fw-card mx-auto w-full max-w-2xl space-y-4 p-6 sm:p-8">
