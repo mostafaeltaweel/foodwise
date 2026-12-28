@@ -8,10 +8,10 @@
   --color-safe-soft: #ecfdf3;
   --color-danger: #dc2626;
   --color-danger-soft: #fef2f2;
-  --color-canvas: #faf7f2;
+  --color-canvas: #faf5ee;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f4efe8;
-  --color-border-warm: #e8e0d5;
+  --color-surface-subtle: #f3ece1;
+  --color-border-warm: #e6dccd;
   --color-ink: #182230;
   --color-muted: #5b6777;
   --font-display: "Cairo", system-ui, sans-serif;
@@ -32,8 +32,9 @@
 
   body {
     background:
-      radial-gradient(circle at 100% 0%, rgba(249, 99, 2, 0.06) 0%, transparent 42%),
-      radial-gradient(circle at 0% 100%, rgba(21, 128, 61, 0.05) 0%, transparent 40%),
+      radial-gradient(circle at 100% 0%, rgba(249, 99, 2, 0.11) 0%, transparent 45%),
+      radial-gradient(circle at 0% 100%, rgba(21, 128, 61, 0.08) 0%, transparent 42%),
+      radial-gradient(circle at 50% 45%, rgba(255, 244, 234, 0.55) 0%, transparent 55%),
       var(--color-canvas);
     color: var(--color-ink);
     min-height: 100vh;
@@ -172,6 +173,22 @@
   );
   background-size: 200% 100%;
   animation: fwShimmer 1.5s ease-in-out infinite;
+}
+
+.fw-search-shell {
+  background-color: #ffffff;
+  border: 1px solid rgba(249, 99, 2, 0.24);
+  box-shadow:
+    0 2px 6px rgba(249, 99, 2, 0.05),
+    0 10px 24px -14px rgba(24, 34, 48, 0.12);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.fw-search-shell:focus-within {
+  border-color: var(--color-brand);
+  box-shadow: 0 0 0 3px rgba(249, 99, 2, 0.18);
 }
 
 @media (prefers-reduced-motion: reduce) {

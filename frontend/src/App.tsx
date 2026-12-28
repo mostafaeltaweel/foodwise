@@ -815,7 +815,7 @@ function CopilotPanel({
         {/* Unified prompt bar with inline mic icon */}
         <form
           onSubmit={ask}
-          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
+          className="fw-search-shell flex items-center gap-1.5 rounded-2xl p-1.5"
         >
           <input
             className="fw-bare-input min-h-11 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
@@ -833,7 +833,7 @@ function CopilotPanel({
           <button
             type="submit"
             disabled={busy || voice.listening || voice.transcribing || !q.trim()}
-            className="min-h-11 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+            className="min-h-11 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-40"
           >
             {busy ? "جاري البحث..." : "إرسال"}
           </button>
@@ -848,7 +848,7 @@ function CopilotPanel({
               type="button"
               disabled={busy}
               onClick={() => void runPrompt(item.prompt)}
-              className="rounded-full border bg-white px-4 py-2 text-xs font-semibold text-ink hover:border-brand hover:text-brand disabled:opacity-50"
+              className="rounded-full border border-brand/20 bg-brand-soft/65 px-4 py-2 text-xs font-semibold text-ink hover:border-brand hover:bg-brand hover:text-white disabled:opacity-50"
             >
               {item.label}
             </button>
@@ -1103,9 +1103,9 @@ function SearchPanel({
         {/* Unified recipe search bar with inline mic icon */}
         <form
           onSubmit={go}
-          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
+          className="fw-search-shell flex items-center gap-1.5 rounded-2xl p-1.5"
         >
-          <span className="flex h-10 w-9 shrink-0 items-center justify-center text-muted" aria-hidden="true">
+          <span className="flex h-10 w-9 shrink-0 items-center justify-center text-brand/80" aria-hidden="true">
             <SearchIcon className="h-4.5 w-4.5" />
           </span>
           <input
@@ -1123,7 +1123,7 @@ function SearchPanel({
           />
           <button
             disabled={busy || recipeVoice.listening || recipeVoice.transcribing}
-            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-40"
           >
             {busy ? "جاري البحث..." : "بحث"}
           </button>
@@ -2816,35 +2816,48 @@ export default function App() {
   ];
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-28 sm:px-6 sm:pt-5 md:px-8 md:pb-12">
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border bg-white/95 px-4 py-3 shadow-xs backdrop-blur sm:px-6">
-        <div className="flex items-center gap-3">
-          <img
-            src="/foodwise-logo.png"
-            alt="FoodWise"
-            className="h-10 w-auto max-w-[160px] object-contain sm:h-11"
-          />
-          <span className="hidden border-r pr-3 text-xs font-semibold text-muted sm:inline">
-            مطبخك اليومي
-          </span>
+    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-28 sm:px-6 sm:pt-6 md:px-8 md:pb-12">
+      <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#F96302] via-[#EF5B00] to-[#D94E00] p-5 text-white shadow-md sm:p-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-12 -left-12 h-44 w-44 rounded-full bg-white/14 blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-10 -bottom-14 h-40 w-40 rounded-full bg-[#FFB87A]/25 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4">
+            <img
+              src="/foodwise-logo.png"
+              alt="FoodWise"
+              className="h-12 w-auto max-w-[180px] rounded-2xl bg-white px-3 py-1.5 object-contain shadow-xs sm:h-14"
+            />
+            <div className="space-y-0.5">
+              <p className="text-sm font-extrabold text-white sm:text-base">مطبخك اليومي</p>
+              <p className="text-xs font-medium text-white/90 sm:text-sm">
+                مخزونك · وصفاتك · مشتريات البيت
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab("account")}
+            className={`inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold shadow-xs sm:w-auto ${
+              tab === "account"
+                ? "bg-ink text-white"
+                : "bg-white text-brand hover:bg-brand-soft"
+            }`}
+          >
+            <UserIcon className="h-4 w-4" />
+            <span>{session ? (firstName ? firstName : "حسابي") : "دخول"}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setTab("account")}
-          className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-bold ${
-            tab === "account"
-              ? "border-ink bg-ink text-white"
-              : "bg-canvas/70 text-ink hover:border-brand hover:text-brand"
-          }`}
-        >
-          <UserIcon className="h-4 w-4" />
-          <span>{session ? (firstName ? firstName : "حسابي") : "دخول"}</span>
-        </button>
       </header>
 
       <nav
         aria-label="التنقل الرئيسي"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-3xl md:rounded-2xl md:border md:p-1.5 md:shadow-xs"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-3xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
       >
         {navItems.map((item) => {
           const active = tab === item.key;
@@ -2855,13 +2868,17 @@ export default function App() {
               aria-current={active ? "page" : undefined}
               onClick={() => setTab(item.key)}
               className={`relative flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-xs font-bold md:flex-row md:gap-2 md:px-4 md:text-sm ${
-                active ? "bg-brand-soft text-brand" : "text-muted hover:bg-surface-subtle/70 hover:text-ink"
+                active ? "bg-brand text-white shadow-xs" : "text-muted hover:bg-brand-soft/60 hover:text-brand"
               }`}
             >
               {item.icon}
               <span>{item.label}</span>
               {item.badge !== undefined && item.badge > 0 && (
-                <span className="rounded-full bg-brand px-1.5 py-0.2 text-[11px] font-extrabold text-white">
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[11px] font-extrabold ${
+                    active ? "bg-white text-brand" : "bg-brand text-white"
+                  }`}
+                >
                   {item.badge}
                 </span>
               )}
@@ -2876,10 +2893,16 @@ export default function App() {
       {token && householdLoadState === "error" && <Banner tone="danger">تعذر تحميل الأسرة. حاول تسجيل الدخول مرة أخرى.</Banner>}
 
       {tab !== "account" && token && householdLoadState === "ready" && (
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white px-4 py-2.5 text-xs shadow-xs sm:text-sm">
+        <div
+          className={`mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs shadow-xs sm:text-sm ${
+            householdId && hasVerifiedConstraints
+              ? "border-safe/25 bg-safe-soft/75"
+              : "border-brand/25 bg-brand-soft/70"
+          }`}
+        >
           {!householdId ? (
             <>
-              <span className="font-medium text-muted">أنشئ أسرتك لتفعيل حماية الحساسية والمخزون المنزلي.</span>
+              <span className="font-medium text-ink">أنشئ أسرتك لتفعيل حماية الحساسية والمخزون المنزلي.</span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
                 إعداد الأسرة
               </button>
@@ -2890,13 +2913,13 @@ export default function App() {
                 <ShieldCheckIcon className="h-4 w-4 shrink-0" />
                 <span>أسرة {householdName || "البيت"} · الحساسية المحمية: {activeAllergens.join("، ")}</span>
               </span>
-              <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
+              <button type="button" onClick={() => setTab("account")} className="font-bold text-safe hover:underline">
                 تعديل
               </button>
             </>
           ) : (
             <>
-              <span className="font-medium text-muted">
+              <span className="font-medium text-ink">
                 أسرة {householdName || "البيت"} · لا توجد قيود حساسية مسجلة
               </span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">

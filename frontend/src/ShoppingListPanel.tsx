@@ -334,31 +334,33 @@ export function ShoppingListPanel({
           )}
         </div>
 
-        {/* Unified input bar with inline microphone icon */}
-        <form
-          onSubmit={handleChatSubmit}
-          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
-        >
-          <input
-            className="fw-bare-input min-h-10 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
-            placeholder="أضف صنفًا أو تحدث بطلباتك..."
-            value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : chatInput}
-            readOnly={voice.listening || voice.transcribing}
-            onChange={(event) => setChatInput(event.target.value)}
-          />
-          <InlineVoiceMicButton
-            listening={voice.listening}
-            transcribing={voice.transcribing}
-            onClick={voice.toggleListening}
-          />
-          <button
-            type="submit"
-            disabled={!chatInput.trim() || voice.listening || voice.transcribing}
-            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+        {/* Warm brand-tinted wrapper around unified input bar with inline mic */}
+        <div className="rounded-2xl border border-brand/25 bg-brand-soft/50 p-2">
+          <form
+            onSubmit={handleChatSubmit}
+            className="fw-search-shell flex items-center gap-1.5 rounded-xl p-1"
           >
-            إضافة
-          </button>
-        </form>
+            <input
+              className="fw-bare-input min-h-10 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
+              placeholder="أضف صنفًا أو تحدث بطلباتك..."
+              value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : chatInput}
+              readOnly={voice.listening || voice.transcribing}
+              onChange={(event) => setChatInput(event.target.value)}
+            />
+            <InlineVoiceMicButton
+              listening={voice.listening}
+              transcribing={voice.transcribing}
+              onClick={voice.toggleListening}
+            />
+            <button
+              type="submit"
+              disabled={!chatInput.trim() || voice.listening || voice.transcribing}
+              className="min-h-10 shrink-0 rounded-lg bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-40"
+            >
+              إضافة
+            </button>
+          </form>
+        </div>
 
         {voice.voiceError && (
           <p className="rounded-xl border border-danger/25 bg-danger-soft px-4 py-2.5 text-xs font-semibold text-danger">
@@ -379,12 +381,12 @@ export function ShoppingListPanel({
         )}
 
         {items.length > 0 && (
-          <div className="space-y-2 pt-1">
+          <div className="space-y-2 rounded-2xl bg-surface-subtle/80 p-4">
             <div className="flex items-center justify-between text-xs font-bold">
-              <span className="text-muted">تم شراء {boughtItems.length} من {items.length}</span>
-              <span className={progressPct === 100 ? "text-safe" : "text-ink"}>{progressPct}%</span>
+              <span className="text-ink">تم شراء {boughtItems.length} من {items.length}</span>
+              <span className={progressPct === 100 ? "text-safe" : "text-brand"}>{progressPct}%</span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-subtle">
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-white">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${progressPct === 100 ? "bg-safe" : "bg-brand"}`}
                 style={{ width: `${progressPct}%` }}
@@ -404,7 +406,7 @@ export function ShoppingListPanel({
                 className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
                   justAdded
                     ? "border-safe bg-safe-soft text-safe"
-                    : "bg-white text-ink hover:border-brand hover:text-brand"
+                    : "border-brand/20 bg-brand-soft/50 text-ink hover:border-brand hover:bg-brand hover:text-white"
                 }`}
               >
                 {justAdded ? `تم: ${staple.name}` : staple.name}
