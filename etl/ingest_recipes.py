@@ -46,7 +46,24 @@ RECIPES_RAW_PATH = ROOT_DIR / "data" / "raw" / "themealdb_recipes.json"
 EMBEDDINGS_CACHE_PATH = ROOT_DIR / "data" / "raw" / "themealdb_embeddings.json"
 SOURCE_NAME = "themealdb"
 SOURCE_LICENSE = "TheMealDB Public API (free tier; non-commercial review required)"
-DEFAULT_AREAS = ("Egyptian", "Lebanese", "Syrian", "Moroccan", "Tunisian", "Turkish", "Italian")
+DEFAULT_AREAS = (
+    "Egyptian",
+    "Lebanese",
+    "Syrian",
+    "Moroccan",
+    "Tunisian",
+    "Turkish",
+    "Greek",
+    "Italian",
+    "Indian",
+    "Mexican",
+    "French",
+    "Spanish",
+    "American",
+    "British",
+    "Chinese",
+    "Thai",
+)
 UNVERIFIED_PREFIX = "[UNVERIFIED_UNIT] "
 TASTE_ONLY_PREFIX = "[TASTE_ONLY] "
 
@@ -147,6 +164,23 @@ _PURE_FREE_ALL_EU14_SLUGS: frozenset[str] = frozenset(
         "water",
         "yeast",
         "yellow_pepper",
+        "apple",
+        "avocado",
+        "banana",
+        "basil",
+        "bell_pepper",
+        "broccoli",
+        "cauliflower",
+        "green_peas",
+        "mushrooms",
+        "oregano",
+        "sweetcorn",
+        "sweet_potato",
+        "thyme",
+        "turmeric",
+        "zucchini",
+        "eggplant",
+        "corn",
     }
 )
 
@@ -158,11 +192,68 @@ _SINGLE_ALLERGEN_SLUGS: dict[str, str] = {
     "white_cheese": "milk",
     "butter": "milk",
     "mascarpone": "milk",
+    "mozzarella": "milk",
+    "cheddar": "milk",
+    "parmesan": "milk",
     "almonds": "tree_nuts",
     "cashew_nuts": "tree_nuts",
+    "walnuts": "tree_nuts",
     "tuna": "fish",
+    "salmon": "fish",
+    "shrimp": "crustaceans",
+    "prawns": "crustaceans",
     "tahini": "sesame",
     "wheat_flour": "gluten",
+    "oats": "gluten",
+}
+
+_NEW_ARABIC_NAMES: dict[str, str] = {
+    "salmon": "سلمون",
+    "tuna": "تونة",
+    "shrimp": "جمبري",
+    "prawns": "جمبري",
+    "lamb": "لحم ضأن",
+    "spinach": "سبانخ",
+    "broccoli": "بروكلي",
+    "cauliflower": "قرنبيط",
+    "zucchini": "كوسة",
+    "eggplant": "باذنجان",
+    "bell_pepper": "فلفل رومي",
+    "carrots": "جزر",
+    "mushrooms": "مشروم",
+    "oats": "شوفان",
+    "sweet_potato": "بطاطا حلوة",
+    "honey": "عسل أبيض",
+    "mozzarella": "جبنة موزاريلا",
+    "cheddar": "جبنة شيدر",
+    "parmesan": "جبنة بارميزان",
+    "almonds": "لوز",
+    "walnuts": "عين جمل",
+    "green_peas": "بازلاء خضراء",
+    "sweetcorn": "ذرة حلوة",
+    "corn": "ذرة",
+    "apple": "تفاح",
+    "banana": "موز",
+    "orange": "برتقال",
+    "avocado": "أفوكادو",
+    "basil": "ريحان",
+    "mint": "نعناع",
+    "thyme": "زعتر",
+    "oregano": "أوريجانو",
+    "paprika": "بابريكا",
+    "turmeric": "كركم",
+    "cinnamon": "قرفة",
+    "ginger": "زنجبيل",
+    "cumin": "كمون",
+    "coriander": "كزبرة",
+    "cucumber": "خيار",
+    "lettuce": "خس",
+    "lemon": "ليمون",
+    "lime": "ليمون أخضر",
+    "sugar": "سكر",
+    "salt": "ملح",
+    "pepper": "فلفل أسود",
+    "parsley": "بقدونس",
 }
 
 _PARTIAL_FREE_EXCEPT_SULPHITES: frozenset[str] = frozenset(
@@ -732,7 +823,7 @@ def generate_or_load_embeddings(
 ) -> dict[str, list[float]]:
     """Generate/cache 768-dim Gemini embeddings for every recipe."""
     cached: dict[str, list[float]] = {}
-    if use_cache and EMBEDDINGS_CACHE_PATH.exists():
+    if EMBEDDINGS_CACHE_PATH.exists():
         loaded = json.loads(EMBEDDINGS_CACHE_PATH.read_text(encoding="utf-8"))
         raw_map = loaded.get("embeddings", {}) if isinstance(loaded, dict) else {}
         cached = {
@@ -748,14 +839,26 @@ def generate_or_load_embeddings(
             for start in range(0, len(missing), _EMBED_BATCH_SIZE):
                 batch = missing[start : start + _EMBED_BATCH_SIZE]
                 texts = [rec.embedding_text() for rec in batch]
-                resp = client.models.embed_content(
-                    model=model_name,
-                    contents=texts,
-                    config=types.EmbedContentConfig(output_dimensionality=dimensions),
-                )
-                if not resp.embeddings or len(resp.embeddings) != len(batch):
+                resp = None
+                for attempt in range(4):
+                    try:
+                        resp = client.models.embed_content(
+                            model=model_name,
+                            contents=texts,
+                            config=types.EmbedContentConfig(output_dimensionality=dimensions),
+                        )
+                        break
+                    except Exception as exc:
+                        msg = str(exc)
+                        if ("429" in msg or "RESOURCE_EXHAUSTED" in msg) and attempt < 3:
+                            wait_s = 65
+                            print(f"Embedding rate limit (429); sleeping {wait_s}s before retry {attempt + 2}/4...")
+                            time.sleep(wait_s)
+                            continue
+                        raise
+                if resp is None or not resp.embeddings or len(resp.embeddings) != len(batch):
                     raise RuntimeError(
-                        f"Expected {len(batch)} embeddings, got {len(resp.embeddings or [])}"
+                        f"Expected {len(batch)} embeddings, got {len(resp.embeddings or []) if resp else 0}"
                     )
                 for rec, emb_obj in zip(batch, resp.embeddings, strict=True):
                     vec = list(emb_obj.values)
@@ -764,6 +867,9 @@ def generate_or_load_embeddings(
                             f"Embedding dim mismatch for {rec.slug}: expected {dimensions}, got {len(vec)}"
                         )
                     cached[rec.slug] = vec
+                # Gentle pacing for Gemini free-tier (100 embed requests/min)
+                if start + _EMBED_BATCH_SIZE < len(missing):
+                    time.sleep(10)
         finally:
             EMBEDDINGS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             EMBEDDINGS_CACHE_PATH.write_text(
@@ -901,7 +1007,7 @@ def load_into_supabase(
                         ON CONFLICT (slug) DO NOTHING
                         RETURNING id
                         """,
-                        (ing.slug, ing.name_en, ing.name_en, expected_unit),
+                        (ing.slug, ing.name_en, _NEW_ARABIC_NAMES.get(ing.slug, ing.name_en), expected_unit),
                     ).fetchone()
                     if inserted is not None:
                         slug_to_id[ing.slug] = inserted["id"]
@@ -1030,7 +1136,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Ingest real recipes from TheMealDB API + Gemini 768-dim embeddings."
     )
-    parser.add_argument("--limit", type=int, default=30, help="Target recipe count (1..100).")
+    parser.add_argument("--limit", type=int, default=30, help="Target recipe count (1..300).")
     parser.add_argument(
         "--areas",
         default=",".join(DEFAULT_AREAS),
@@ -1040,8 +1146,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--use-cache", action="store_true", help="Reuse cached raw JSON/embeddings.")
     parser.add_argument("--skip-embeddings", action="store_true", help="Skip Gemini embedding calls.")
     args = parser.parse_args(argv)
-    if not 1 <= args.limit <= 100:
-        parser.error("--limit must be between 1 and 100")
+    if not 1 <= args.limit <= 300:
+        parser.error("--limit must be between 1 and 300")
     return args
 
 

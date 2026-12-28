@@ -188,11 +188,27 @@ def _extract_category(product_data: Mapping[str, Any]) -> str:
     return "uncategorized"
 
 
+def _barcode_candidates(barcode: str) -> list[str]:
+    """Return canonical equivalent EAN/UPC/GTIN forms (exact match first)."""
+    candidates = [barcode]
+    if len(barcode) == 12:
+        candidates.append("0" + barcode)
+    elif len(barcode) == 13 and barcode.startswith("0"):
+        candidates.append(barcode[1:])
+    elif len(barcode) == 14 and barcode.startswith("0"):
+        ean13 = barcode[1:]
+        candidates.append(ean13)
+        if ean13.startswith("0"):
+            candidates.append(ean13[1:])
+    return candidates
+
+
 def lookup_barcode_in_db(
     conn: Any,
     barcode: str,
 ) -> tuple[ProductOut, ProductPriceOut | None] | None:
-    """Fetch a catalog product and its most recent price observation from PostgreSQL."""
+    """Fetch a catalog product (matching exact or leading-zero UPC/EAN) and latest price."""
+    candidates = _barcode_candidates(barcode)
     product_row = conn.execute(
         """
         SELECT
@@ -201,10 +217,11 @@ def lookup_barcode_in_db(
             is_perishable, image_url, data_source, source_url,
             is_estimated, is_verified
         FROM public.products
-        WHERE barcode = %s
+        WHERE barcode = ANY(%s)
+        ORDER BY (barcode = %s) DESC
         LIMIT 1
         """,
-        (barcode,),
+        (candidates, barcode),
     ).fetchone()
 
     if not product_row:
@@ -229,55 +246,42 @@ def lookup_barcode_in_db(
     return product, latest_price
 
 
-def fetch_open_food_facts(
+_OFF_FIELDS = ",".join(
+    (
+        "product_name",
+        "product_name_ar",
+        "product_name_en",
+        "product_name_fr",
+        "generic_name",
+        "generic_name_ar",
+        "generic_name_en",
+        "brands",
+        "categories",
+        "categories_tags",
+        "product_quantity",
+        "product_quantity_unit",
+        "quantity",
+        "ingredients_text",
+        "ingredients_text_ar",
+        "ingredients_text_en",
+        "ingredients_lc",
+        "additives_tags",
+        "allergens_tags",
+        "traces_tags",
+        "selected_images",
+        "image_front_url",
+        "image_url",
+        "photographers_tags",
+    )
+)
+
+
+def _parse_off_product(
     barcode: str,
+    payload: Any,
     *,
-    base_url: str = "https://world.openfoodfacts.org",
-    timeout_seconds: float = 10.0,
-    client: httpx.Client | None = None,
+    clean_base: str,
 ) -> tuple[ProductOut | None, str | None]:
-    """Query Open Food Facts API v3 for an unverified, unpriced product draft."""
-    clean_base = base_url.rstrip("/")
-    endpoint = f"{clean_base}/api/v3/product/{barcode}"
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    params = {
-        "cc": "eg",
-        "lc": "ar",
-        "fields": ",".join(
-            (
-                "product_name",
-                "generic_name",
-                "brands",
-                "categories",
-                "categories_tags",
-                "product_quantity",
-                "product_quantity_unit",
-                "quantity",
-                "ingredients_text",
-                "ingredients_lc",
-                "additives_tags",
-                "allergens_tags",
-                "traces_tags",
-                "selected_images",
-                "photographers_tags",
-            )
-        ),
-    }
-
-    try:
-        if client is not None:
-            response = client.get(endpoint, headers=headers, params=params, timeout=timeout_seconds)
-        else:
-            with httpx.Client(timeout=timeout_seconds) as managed_client:
-                response = managed_client.get(endpoint, headers=headers, params=params)
-
-        if response.status_code == 404:
-            return None, None
-        response.raise_for_status()
-        payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        return None, OFF_UNAVAILABLE_NOTICE
-
     if not isinstance(payload, Mapping):
         return None, None
 
@@ -296,8 +300,11 @@ def fetch_open_food_facts(
     source_name = (
         _clean_text(product_data.get("product_name_ar"), max_len=255)
         or _clean_text(product_data.get("product_name"), max_len=255)
+        or _clean_text(product_data.get("product_name_en"), max_len=255)
+        or _clean_text(product_data.get("product_name_fr"), max_len=255)
         or _clean_text(product_data.get("generic_name_ar"), max_len=255)
         or _clean_text(product_data.get("generic_name"), max_len=255)
+        or _clean_text(product_data.get("generic_name_en"), max_len=255)
     )
     if not source_name:
         return None, OFF_INCOMPLETE_NOTICE
@@ -306,6 +313,7 @@ def fetch_open_food_facts(
     name_en = (
         _clean_text(product_data.get("product_name_en"), max_len=255)
         or _clean_text(product_data.get("product_name"), max_len=255)
+        or _clean_text(product_data.get("product_name_fr"), max_len=255)
     )
     raw_brands = _clean_text(product_data.get("brands"))
     brand = raw_brands.split(",", 1)[0].strip() if raw_brands else None
@@ -316,7 +324,11 @@ def fetch_open_food_facts(
         pack_value, pack_unit, pack_canonical = parse_off_pack_size(product_data)
     else:
         pack_value, pack_unit, pack_canonical = None, None, None
-    ingredients_text = _clean_text(product_data.get("ingredients_text"))
+    ingredients_text = (
+        _clean_text(product_data.get("ingredients_text_ar"))
+        or _clean_text(product_data.get("ingredients_text"))
+        or _clean_text(product_data.get("ingredients_text_en"))
+    )
     ingredients_language = _clean_text(product_data.get("ingredients_lc"), max_len=2)
     photographers = _extract_tags(product_data, "photographers_tags")
 
@@ -344,8 +356,10 @@ def fetch_open_food_facts(
         if any((image_front_url, image_ingredients_url, image_nutrition_url))
         else None,
         ingredients_text=ingredients_text,
-        ingredients_text_en=ingredients_text if ingredients_language == "en" else None,
-        ingredients_text_ar=ingredients_text if ingredients_language == "ar" else None,
+        ingredients_text_en=_clean_text(product_data.get("ingredients_text_en"))
+        or (ingredients_text if ingredients_language == "en" else None),
+        ingredients_text_ar=_clean_text(product_data.get("ingredients_text_ar"))
+        or (ingredients_text if ingredients_language == "ar" else None),
         source_additives_tags=_extract_tags(product_data, "additives_tags"),
         source_allergens_tags=_extract_tags(product_data, "allergens_tags"),
         source_traces_tags=_extract_tags(product_data, "traces_tags"),
@@ -355,6 +369,68 @@ def fetch_open_food_facts(
         is_verified=False,
     )
     return product, OFF_ESTIMATED_NOTICE
+
+
+def _get_off_json(
+    endpoint: str,
+    *,
+    params: dict[str, str],
+    timeout_seconds: float,
+    client: httpx.Client | None,
+) -> tuple[Any | None, bool, str | None]:
+    """Fetch JSON from OFF. Returns `(payload, found_flag, error_notice)`."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    try:
+        if client is not None:
+            response = client.get(endpoint, headers=headers, params=params, timeout=timeout_seconds)
+        else:
+            with httpx.Client(timeout=timeout_seconds) as managed_client:
+                response = managed_client.get(endpoint, headers=headers, params=params)
+        if response.status_code == 404:
+            return None, False, None
+        response.raise_for_status()
+        return response.json(), True, None
+    except (httpx.HTTPError, ValueError):
+        return None, False, OFF_UNAVAILABLE_NOTICE
+
+
+def fetch_open_food_facts(
+    barcode: str,
+    *,
+    base_url: str = "https://world.openfoodfacts.org",
+    timeout_seconds: float = 10.0,
+    client: httpx.Client | None = None,
+) -> tuple[ProductOut | None, str | None]:
+    """Query Open Food Facts API v3 (then v2 global fallback) for an unverified product draft."""
+    clean_base = base_url.rstrip("/")
+    v3_endpoint = f"{clean_base}/api/v3/product/{barcode}"
+    payload, found, err_notice = _get_off_json(
+        v3_endpoint,
+        params={"cc": "eg", "lc": "ar", "fields": _OFF_FIELDS},
+        timeout_seconds=timeout_seconds,
+        client=client,
+    )
+    if err_notice is not None:
+        return None, err_notice
+
+    if found:
+        product, notice = _parse_off_product(barcode, payload, clean_base=clean_base)
+        if product is not None:
+            return product, notice
+
+    # Global v2 fallback without cc=eg filter (catches imported/international products cleanly)
+    v2_endpoint = f"{clean_base}/api/v2/product/{barcode}.json"
+    v2_payload, v2_found, v2_err = _get_off_json(
+        v2_endpoint,
+        params={"fields": _OFF_FIELDS},
+        timeout_seconds=timeout_seconds,
+        client=client,
+    )
+    if v2_err is not None:
+        return None, v2_err
+    if not v2_found:
+        return None, None
+    return _parse_off_product(barcode, v2_payload, clean_base=clean_base)
 
 
 def resolve_barcode(
@@ -381,22 +457,28 @@ def resolve_barcode(
             notice=None,
         )
 
-    off_product, notice = fetch_open_food_facts(
-        barcode,
-        base_url=base_url,
-        timeout_seconds=timeout_seconds,
-        client=client,
-    )
-    if off_product is not None:
-        return BarcodeLookupResponse(
-            barcode=barcode,
-            source="open_food_facts",
-            product=off_product,
-            latest_price=None,
-            is_estimated=True,
-            is_verified=False,
-            notice=notice,
+    last_notice: str | None = None
+    for candidate in _barcode_candidates(barcode):
+        off_product, notice = fetch_open_food_facts(
+            candidate,
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            client=client,
         )
+        if off_product is not None:
+            return BarcodeLookupResponse(
+                barcode=barcode,
+                source="open_food_facts",
+                product=off_product,
+                latest_price=None,
+                is_estimated=True,
+                is_verified=False,
+                notice=notice,
+            )
+        if notice is not None:
+            last_notice = notice
+            if notice == OFF_UNAVAILABLE_NOTICE:
+                break
 
     return BarcodeLookupResponse(
         barcode=barcode,
@@ -405,5 +487,5 @@ def resolve_barcode(
         latest_price=None,
         is_estimated=False,
         is_verified=False,
-        notice=notice,
+        notice=last_notice,
     )

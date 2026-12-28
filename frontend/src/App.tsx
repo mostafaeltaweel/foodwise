@@ -2171,6 +2171,20 @@ function formatSourceTag(tag: string): string {
   return rawTag.replaceAll("_", " ");
 }
 
+function extractBarcodeDigits(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  const gs1Match = trimmed.match(/\/01\/(\d{8,14})(?:[/?#]|$)/);
+  if (gs1Match) {
+    const gtin = gs1Match[1];
+    return gtin.length === 14 && gtin.startsWith("0") ? gtin.slice(1) : gtin;
+  }
+  const stripped = trimmed.replace(/[\s\-()]/g, "");
+  if (/^\d{8,32}$/.test(stripped)) return stripped;
+  const embedded = trimmed.match(/\b(\d{8,14})\b/);
+  if (embedded) return embedded[1];
+  return null;
+}
+
 function BarcodePanel({
   lang = "ar",
   token,
@@ -2191,16 +2205,26 @@ function BarcodePanel({
   const [packUnitInput, setPackUnitInput] = useState<"g" | "kg" | "ml" | "l" | "pcs">("pcs");
   const [priceBusy, setPriceBusy] = useState(false);
   const [lookupBusy, setLookupBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [manualName, setManualName] = useState("");
   const [barcodeFeedback, setBarcodeFeedback] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameras, setCameras] = useState<{ id: string; label: string }[]>([]);
+  const [activeCameraId, setActiveCameraId] = useState<string | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const scannerRef = useRef<Html5QrcodeInstance | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
   const lookupBarcode = useCallback(async (barcode: string) => {
     setErr(null);
     setRes(null);
     setRecordedPrice(null);
     setBarcodeFeedback(null);
+    setManualName("");
     setLookupBusy(true);
     try {
       const found = await api.barcode(barcode.trim());
@@ -2216,8 +2240,30 @@ function BarcodePanel({
     }
   }, []);
 
+  const buildBarcodeFormats = async () => {
+    const { Html5QrcodeSupportedFormats } = await import("html5-qrcode");
+    return [
+      Html5QrcodeSupportedFormats.EAN_13,
+      Html5QrcodeSupportedFormats.EAN_8,
+      Html5QrcodeSupportedFormats.UPC_A,
+      Html5QrcodeSupportedFormats.UPC_E,
+      Html5QrcodeSupportedFormats.UPC_EAN_EXTENSION,
+      Html5QrcodeSupportedFormats.CODE_128,
+      Html5QrcodeSupportedFormats.CODE_39,
+      Html5QrcodeSupportedFormats.CODE_93,
+      Html5QrcodeSupportedFormats.ITF,
+      Html5QrcodeSupportedFormats.CODABAR,
+      Html5QrcodeSupportedFormats.QR_CODE,
+      Html5QrcodeSupportedFormats.DATA_MATRIX,
+    ];
+  };
+
   useEffect(() => {
-    if (!cameraOpen) return;
+    if (!cameraOpen) {
+      setTorchSupported(false);
+      setTorchOn(false);
+      return;
+    }
 
     let disposed = false;
     let started = false;
@@ -2226,57 +2272,123 @@ function BarcodePanel({
 
     const initializeScanner = async () => {
       try {
-        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import("html5-qrcode");
+        const [{ Html5Qrcode }, formats] = await Promise.all([
+          import("html5-qrcode"),
+          buildBarcodeFormats(),
+        ]);
+        if (disposed) return;
+
+        let chosenCameraId = activeCameraId;
+        try {
+          const devices = await Html5Qrcode.getCameras();
+          if (!disposed && devices.length > 0) {
+            setCameras(devices);
+            if (!chosenCameraId || !devices.some((d) => d.id === chosenCameraId)) {
+              const rearMain =
+                devices.find(
+                  (d) =>
+                    /back|rear|environment|خلف/i.test(d.label) &&
+                    !/ultra|wide|macro|tele|0\.5/i.test(d.label),
+                ) ??
+                devices.find((d) => /back|rear|environment|خلف/i.test(d.label)) ??
+                devices[devices.length - 1];
+              chosenCameraId = rearMain.id;
+              setActiveCameraId(chosenCameraId);
+            }
+          }
+        } catch {
+          // Camera labels may stay hidden until permission is granted; fall back to facingMode.
+        }
         if (disposed) return;
 
         const activeScanner = new Html5Qrcode("barcode-camera", {
-          formatsToSupport: [
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.EAN_8,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.UPC_E,
-          ],
+          formatsToSupport: formats,
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
           verbose: false,
         });
         scanner = activeScanner;
-        startPromise = activeScanner
-          .start(
-            { facingMode: "environment" },
-            { fps: 8, qrbox: { width: 280, height: 110 } },
-            (decodedText) => {
-              if (disposed) return;
-              const scannedBarcode = decodedText.trim();
-              if (!/^\d{8,32}$/.test(scannedBarcode)) {
-                setCameraError("لم يكن الرمز المقروء باركودًا صالحًا للمنتج. حاول توجيه الكاميرا إلى الباركود مرة أخرى.");
-                return;
-              }
+        scannerRef.current = activeScanner;
 
-              setEan(scannedBarcode);
-              setCameraError(null);
-              setCameraReady(false);
-              setCameraOpen(false);
-              void lookupBarcode(scannedBarcode);
-            },
-            () => {
-              // Frames without a readable barcode are expected while scanning.
-            },
-          )
-          .then(() => {
-            started = true;
-            if (!disposed) setCameraReady(true);
-          })
-          .catch((error: unknown) => {
-            if (!disposed) {
-              const details = error instanceof Error ? error.message : String(error);
-              setCameraError(`تعذر تشغيل الكاميرا. تحقق من إذن استخدامها ثم حاول مرة أخرى. ${details}`);
-              setCameraOpen(false);
+        const scanConfig = {
+          fps: 15,
+          aspectRatio: 1.777,
+          disableFlip: false,
+          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
+            width: Math.min(Math.max(Math.floor(viewfinderWidth * 0.88), 220), 340),
+            height: Math.min(Math.max(Math.floor(viewfinderHeight * 0.44), 110), 165),
+          }),
+        };
+
+        const onDecoded = (decodedText: string) => {
+          if (disposed) return;
+          const scannedBarcode = extractBarcodeDigits(decodedText);
+          if (!scannedBarcode) {
+            setCameraError(
+              isEn
+                ? "Scanned code is not a retail product barcode. Try focusing on the product digits."
+                : "لم يكن الرمز المقروء باركودًا صالحًا للمنتج. وجّه الكاميرا إلى خطوط الباركود مرة أخرى.",
+            );
+            return;
+          }
+          setEan(scannedBarcode);
+          setCameraError(null);
+          setCameraReady(false);
+          setCameraOpen(false);
+          void lookupBarcode(scannedBarcode);
+        };
+
+        const onScanFail = () => {
+          // Frames without a readable barcode are expected while scanning.
+        };
+
+        const primarySource: string | MediaTrackConstraints = chosenCameraId
+          ? {
+              deviceId: { exact: chosenCameraId },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
             }
-          });
+          : {
+              facingMode: "environment",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            };
+
+        startPromise = (async () => {
+          try {
+            await activeScanner.start(primarySource, scanConfig, onDecoded, onScanFail);
+          } catch {
+            // Retry with simple constraints for older mobile browsers / webcams
+            await activeScanner.start({ facingMode: "environment" }, scanConfig, onDecoded, onScanFail);
+          }
+          started = true;
+          if (disposed) return;
+          setCameraReady(true);
+          try {
+            const caps = activeScanner.getRunningTrackCameraCapabilities();
+            setTorchSupported(caps.torchFeature().isSupported());
+          } catch {
+            setTorchSupported(false);
+          }
+        })().catch((error: unknown) => {
+          if (!disposed) {
+            const details = error instanceof Error ? error.message : String(error);
+            setCameraError(
+              isEn
+                ? `Could not start camera. Check permissions or use photo scan. ${details}`
+                : `تعذر تشغيل الكاميرا. تحقق من الإذن أو استخدم خيار تصوير الباركود. ${details}`,
+            );
+            setCameraOpen(false);
+          }
+        });
         await startPromise;
       } catch (error) {
         if (!disposed) {
           const details = error instanceof Error ? error.message : String(error);
-          setCameraError(`تعذر تحميل ماسح الباركود. ${details}`);
+          setCameraError(
+            isEn
+              ? `Could not load barcode scanner. ${details}`
+              : `تعذر تحميل ماسح الباركود. ${details}`,
+          );
           setCameraOpen(false);
         }
       }
@@ -2286,6 +2398,7 @@ function BarcodePanel({
     return () => {
       disposed = true;
       const activeScanner = scanner;
+      scannerRef.current = null;
       if (!activeScanner) return;
       void (async () => {
         if (startPromise) await startPromise;
@@ -2303,7 +2416,75 @@ function BarcodePanel({
         }
       })();
     };
-  }, [cameraOpen, lookupBarcode]);
+  }, [cameraOpen, activeCameraId, isEn, lookupBarcode]);
+
+  const handleToggleTorch = async () => {
+    const activeScanner = scannerRef.current;
+    if (!activeScanner || !torchSupported) return;
+    try {
+      const next = !torchOn;
+      await activeScanner.getRunningTrackCameraCapabilities().torchFeature().apply(next);
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+    }
+  };
+
+  const handleSwitchLens = () => {
+    if (cameras.length < 2) return;
+    const idx = cameras.findIndex((c) => c.id === activeCameraId);
+    const nextCamera = cameras[(idx + 1) % cameras.length];
+    setCameraReady(false);
+    setTorchOn(false);
+    setTorchSupported(false);
+    setActiveCameraId(nextCamera.id);
+  };
+
+  const handlePhotoScan = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setPhotoBusy(true);
+    setCameraError(null);
+    setErr(null);
+    try {
+      const [{ Html5Qrcode }, formats] = await Promise.all([
+        import("html5-qrcode"),
+        buildBarcodeFormats(),
+      ]);
+      const fileScanner = new Html5Qrcode("barcode-file-helper", {
+        formatsToSupport: formats,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+        verbose: false,
+      });
+      const decoded = await fileScanner.scanFile(file, false);
+      try {
+        fileScanner.clear();
+      } catch {
+        // ignore helper cleanup errors
+      }
+      const scannedBarcode = extractBarcodeDigits(decoded);
+      if (!scannedBarcode) {
+        setCameraError(
+          isEn
+            ? "Could not find product digits in the photo. Try a sharper close-up."
+            : "لم نتمكن من قراءة أرقام باركود واضحة من الصورة. التقط صورة أقرب وأوضح.",
+        );
+        return;
+      }
+      setEan(scannedBarcode);
+      setCameraOpen(false);
+      await lookupBarcode(scannedBarcode);
+    } catch {
+      setCameraError(
+        isEn
+          ? "No readable barcode found in the photo. Ensure good lighting and straight angle."
+          : "لم نجد باركود واضحًا في الصورة. تأكد من الإضاءة والتقط الصورة بشكل مستقيم.",
+      );
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const go = async (e: FormEvent) => {
     e.preventDefault();
@@ -2332,21 +2513,40 @@ function BarcodePanel({
                 : "امسح العبوة أو أدخل رقمها لعرض المكونات وتصريحات الحساسية."}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setCameraError(null);
-              setCameraReady(false);
-              setCameraOpen((open) => !open);
-            }}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-brand bg-brand-soft/60 px-4 text-sm font-bold text-brand hover:bg-brand hover:text-white"
-          >
-            <CameraIcon className="h-4.5 w-4.5" />
-            <span>
-              {cameraOpen ? (isEn ? "Stop camera" : "إيقاف الكاميرا") : isEn ? "Scan with camera" : "مسح بالكاميرا"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCameraError(null);
+                setCameraReady(false);
+                setCameraOpen((open) => !open);
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-brand bg-brand-soft/60 px-4 text-sm font-bold text-brand hover:bg-brand hover:text-white"
+            >
+              <CameraIcon className="h-4.5 w-4.5" />
+              <span>
+                {cameraOpen ? (isEn ? "Stop camera" : "إيقاف الكاميرا") : isEn ? "Live camera" : "مسح بالكاميرا"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={photoBusy}
+              onClick={() => photoInputRef.current?.click()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border bg-white px-4 text-sm font-bold text-ink hover:border-brand hover:text-brand disabled:opacity-50"
+            >
+              <span>{photoBusy ? (isEn ? "Reading photo..." : "جاري القراءة...") : isEn ? "Scan from photo" : "التقط صورة"}</span>
+            </button>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => void handlePhotoScan(e)}
+            />
+          </div>
         </div>
+        <div id="barcode-file-helper" className="hidden" aria-hidden="true" />
 
         <form onSubmit={go} className="flex flex-col gap-3 sm:flex-row">
           <input
@@ -2383,10 +2583,38 @@ function BarcodePanel({
         </div>
 
         {cameraOpen && (
-          <div className="space-y-2.5 rounded-2xl border bg-canvas p-4">
-            <div id="barcode-camera" className="min-h-36 overflow-hidden rounded-xl" />
+          <div className="space-y-3 rounded-2xl border bg-canvas p-4">
+            <div id="barcode-camera" className="min-h-44 overflow-hidden rounded-xl" />
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {cameras.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleSwitchLens}
+                  className="min-h-9 rounded-xl border bg-white px-3.5 text-xs font-bold text-ink hover:border-brand hover:text-brand"
+                >
+                  {isEn ? "Switch lens" : "تبديل العدسة"}
+                </button>
+              )}
+              {torchSupported && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleTorch()}
+                  className={`min-h-9 rounded-xl border px-3.5 text-xs font-bold ${
+                    torchOn ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
+                  }`}
+                >
+                  {torchOn ? (isEn ? "Flash ON" : "الفلاش يعمل") : isEn ? "Turn on flash" : "تشغيل الفلاش"}
+                </button>
+              )}
+            </div>
             <p className="text-center text-xs font-medium text-muted" aria-live="polite">
-              {cameraReady ? "وجّه الكاميرا إلى خطوط الباركود على العبوة." : "جارٍ طلب إذن الكاميرا وتشغيلها…"}
+              {cameraReady
+                ? isEn
+                  ? "Hold steady over barcode (supports EAN, UPC, Code128, ITF, QR). Blurry? Tap 'Scan from photo'."
+                  : "ثبّت الكاميرا أمام الباركود (يدعم EAN وUPC وCode128 وITF وQR). لو مش واضح اضغط «التقط صورة»."
+                : isEn
+                  ? "Requesting camera permission..."
+                  : "جارٍ طلب إذن الكاميرا وتشغيلها…"}
             </p>
           </div>
         )}
@@ -2621,7 +2849,96 @@ function BarcodePanel({
           </footer>
         </article>
       )}
-      {!lookupBusy && res && !res.product && <Banner tone="warn">{res.notice ?? "المنتج غير موجود"}</Banner>}
+      {!lookupBusy && res && !res.product && (
+        <section className="fw-card fw-enter space-y-4 border-brand/30 p-6">
+          <div className="space-y-1">
+            <h3 className="text-lg font-extrabold text-ink">
+              {isEn ? "Product not yet in database" : "المنتج غير مسجّل بعد في قاعدة البيانات"}
+            </h3>
+            <p className="text-sm text-muted">
+              {res.notice ??
+                (isEn
+                  ? `Barcode ${res.barcode} was read cleanly! Name it below to add it to your Pantry or Shopping List.`
+                  : `تمت قراءة الباركود ${res.barcode} بنجاح! اكتب اسم المنتج لإضافته مباشرة لمخزونك أو مشترياتك.`)}
+            </p>
+          </div>
+          <input
+            className="min-h-11 w-full rounded-xl border bg-white px-4 text-sm"
+            placeholder={isEn ? "Product name (e.g. Local white cheese)" : "اسم المنتج (مثال: جبنة بيضاء محلية)"}
+            value={manualName}
+            onChange={(e) => setManualName(e.target.value)}
+          />
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={!manualName.trim()}
+              onClick={() => {
+                const draftName = manualName.trim();
+                onAddToInventory(
+                  {
+                    id: null,
+                    barcode: res.barcode,
+                    name_ar: draftName,
+                    name_en: null,
+                    brand: null,
+                    category: "uncategorized",
+                    pack_size_value: null,
+                    pack_size_unit: null,
+                    pack_size_canonical_g_ml: null,
+                    is_perishable: null,
+                    image_url: null,
+                    image_front_url: null,
+                    image_ingredients_url: null,
+                    image_nutrition_url: null,
+                    image_license: null,
+                    image_attribution: null,
+                    ingredients_text: null,
+                    ingredients_text_en: null,
+                    ingredients_text_ar: null,
+                    source_additives_tags: [],
+                    source_allergens_tags: [],
+                    source_traces_tags: [],
+                    data_source: "manual",
+                    source_url: null,
+                    is_estimated: false,
+                    is_verified: false,
+                  },
+                  res.barcode,
+                );
+              }}
+              className="min-h-11 rounded-xl bg-brand px-4 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+            >
+              {isEn ? "+ Add to Pantry" : "+ أضف لمخزوني"}
+            </button>
+            <button
+              type="button"
+              disabled={!manualName.trim()}
+              onClick={() => {
+                const draftName = manualName.trim();
+                onAddShoppingNeeds([
+                  {
+                    name_ar: draftName,
+                    quantity: "1",
+                    unit_label: isEn ? "pack" : "عبوة",
+                    note: `Barcode ${res.barcode}`,
+                    source: "barcode",
+                    barcode: res.barcode,
+                  },
+                ]);
+                setBarcodeFeedback(
+                  isEn
+                    ? `Added "${draftName}" to your Shopping List.`
+                    : `أُضيف «${draftName}» إلى قائمة مشترياتك.`,
+                );
+              }}
+              className="min-h-11 rounded-xl border-2 border-brand px-4 text-sm font-bold text-brand hover:bg-brand-soft disabled:opacity-40"
+            >
+              {isEn ? "+ Add to Shopping" : "+ أضف لقائمة مشترياتي"}
+            </button>
+          </div>
+          {barcodeFeedback && <Banner tone="ok">{barcodeFeedback}</Banner>}
+        </section>
+      )}
     </div>
   );
 }

@@ -213,3 +213,75 @@ def test_resolve_barcode_off_outages_degrade_gracefully(mode: str) -> None:
     assert res.product is None
     assert res.latest_price is None
     assert res.notice == OFF_UNAVAILABLE_NOTICE
+
+
+def test_resolve_barcode_upca_matches_leading_zero_ean13_in_db() -> None:
+    product_row, price_row = _catalog_rows()
+    product_row["barcode"] = "0012345678905"
+    seen_params: list[Any] = []
+
+    class _RecordingConn(_FakeConn):
+        def execute(self, query: str, params: Any = None) -> _FakeResult:
+            if "FROM public.products" in query:
+                seen_params.append(params)
+            return super().execute(query, params)
+
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))) as client:
+        res = resolve_barcode(_RecordingConn(product_row, price_row), "012345678905", client=client)
+
+    assert res.source == "catalog"
+    assert seen_params and "0012345678905" in seen_params[0][0]
+
+
+def test_resolve_barcode_off_v3_404_falls_back_to_v2_and_french_name() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if "/api/v3/" in str(request.url):
+            return httpx.Response(404)
+        if "/api/v2/product/012345678905.json" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "status": 1,
+                    "product": {
+                        "product_name_fr": "Biscuit au Chocolat",
+                        "brands": "LU",
+                        "quantity": "150 g",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = resolve_barcode(_FakeConn(), "012345678905", client=client)
+
+    assert res.source == "open_food_facts"
+    assert res.is_estimated is True
+    assert res.is_verified is False
+    assert res.latest_price is None
+    assert res.product is not None
+    assert res.product.name_ar == "Biscuit au Chocolat"
+    assert res.product.brand == "LU"
+    assert any("/api/v2/" in u for u in seen_urls)
+
+
+def test_resolve_barcode_off_tries_ean13_candidate_for_upca() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "0012345678905" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "status": 1,
+                    "product": {"product_name_en": "Organic Oats", "quantity": "500 g"},
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = resolve_barcode(_FakeConn(), "012345678905", client=client)
+
+    assert res.source == "open_food_facts"
+    assert res.product is not None
+    assert res.product.name_ar == "Organic Oats"
