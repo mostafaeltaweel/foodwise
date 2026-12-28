@@ -194,11 +194,51 @@
 @media (prefers-reduced-motion: reduce) {
   .fw-enter,
   .fw-modal-enter,
-  .fw-skeleton {
+  .fw-skeleton,
+  .fw-pop,
+  .fw-celebrate {
     animation: none;
   }
   .fw-card-interactive:hover,
   button:not(:disabled):active {
     transform: none;
   }
+}
+
+@keyframes fwPop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.24);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes fwCelebrate {
+  0% {
+    transform: scale(0.985);
+    box-shadow: 0 0 0 0 rgba(21, 128, 61, 0.35);
+  }
+  50% {
+    transform: scale(1.01);
+    box-shadow: 0 0 0 10px rgba(21, 128, 61, 0);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(21, 128, 61, 0);
+  }
+}
+
+.fw-pop {
+  animation: fwPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fw-celebrate {
+  animation: fwCelebrate 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }

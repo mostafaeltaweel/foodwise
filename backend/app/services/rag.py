@@ -763,6 +763,7 @@ def retrieve_hybrid_recipes(
     constraints: Sequence[DietaryConstraintOut] | None = None,
     target_scope: TargetScope = "whole_household",
     target_member_ids: Collection[UUID] | None = None,
+    active_member_profile_ids: Collection[UUID] | None = None,
     explicit_sku_by_ingredient: Mapping[UUID, UUID] | None = None,
     cuisine: str | None = None,
     top_k: int = DEFAULT_TOP_K,
@@ -792,6 +793,7 @@ def retrieve_hybrid_recipes(
                 constraints or (),
                 target_scope=target_scope,
                 target_member_ids=target_member_ids,
+                active_member_profile_ids=active_member_profile_ids,
             )
         )
     )

@@ -10,7 +10,7 @@ Mirrors `database/migrations/0001_mvp1a.sql` exactly:
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -38,6 +38,9 @@ PreferredLang = Literal["ar", "en"]
 CustomerSegment = Literal["new", "vip", "occasional", "at_risk"]
 HouseholdRole = Literal["household_owner", "household_member"]
 MembershipStatus = Literal["active", "invited", "removed"]
+AgeGroup = Literal["infant", "child", "teen", "adult", "senior"]
+MemberProfileStatus = Literal["active", "away", "moved_out", "passed_away"]
+RecipeInteractionEvent = Literal["view", "save", "cook", "skip", "dislike"]
 ConstraintType = Literal["allergen", "diet"]
 ConstraintSeverity = Literal["strict", "avoid"]
 AllergenCode = Literal[
@@ -269,6 +272,17 @@ class HouseholdCreate(_StrictInput):
     )
 
 
+class HouseholdUpdate(_StrictInput):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    household_size: int | None = Field(default=None, ge=1, le=50)
+    default_budget_egp: Decimal | None = Field(
+        default=None,
+        ge=0,
+        max_digits=12,
+        decimal_places=2,
+    )
+
+
 class HouseholdOut(_ReadModel):
     id: UUID
     name: str
@@ -287,10 +301,43 @@ class HouseholdMemberOut(_ReadModel):
     joined_at: datetime
 
 
+class HouseholdMemberProfileCreate(_StrictInput):
+    display_name: str = Field(min_length=1, max_length=80)
+    birth_year: int | None = Field(default=None, ge=1900, le=2100)
+    age_group: AgeGroup = "adult"
+    avatar_color: str = Field(default="#f96302", pattern=r"^#[0-9A-Fa-f]{6}$")
+    linked_user_id: UUID | None = None
+
+
+class HouseholdMemberProfileUpdate(_StrictInput):
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    birth_year: int | None = Field(default=None, ge=1900, le=2100)
+    age_group: AgeGroup | None = None
+    avatar_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    status: MemberProfileStatus | None = None
+
+
+class HouseholdMemberProfileOut(_ReadModel):
+    id: UUID
+    household_id: UUID
+    linked_user_id: UUID | None = None
+    display_name: str
+    birth_year: int | None = None
+    age_group: AgeGroup
+    avatar_color: str
+    status: MemberProfileStatus
+    derived_age_years: int | None = None
+    portion_multiplier: Decimal
+    created_by: UUID
+    created_at: datetime
+    updated_at: datetime
+
+
 class DietaryConstraintCreate(_StrictInput):
     """Structured allergen or diet rule (owner-only write, mirrors `chk_udc_type_code`)."""
 
     member_user_id: UUID | None = None
+    member_profile_id: UUID | None = None
     constraint_type: ConstraintType
     allergen_code: AllergenCode | None = None
     diet_code: DietCode | None = None
@@ -298,6 +345,10 @@ class DietaryConstraintCreate(_StrictInput):
 
     @model_validator(mode="after")
     def enforce_type_code_xor(self) -> "DietaryConstraintCreate":
+        if self.member_user_id is not None and self.member_profile_id is not None:
+            raise ValueError(
+                "Only one of member_user_id or member_profile_id may be set"
+            )
         if self.constraint_type == "allergen":
             if self.allergen_code is None or self.diet_code is not None:
                 raise ValueError(
@@ -314,6 +365,7 @@ class DietaryConstraintOut(_ReadModel):
     id: UUID
     household_id: UUID
     member_user_id: UUID | None = None
+    member_profile_id: UUID | None = None
     constraint_type: ConstraintType
     allergen_code: AllergenCode | None = None
     diet_code: DietCode | None = None
@@ -695,3 +747,28 @@ class VoiceTranscribeResponse(_ReadModel):
 
     transcript: str
     model_used: str
+
+
+class RecipeInteractionCreate(_StrictInput):
+    """Append-only household recipe reaction (save, cook, skip, dislike, view)."""
+
+    recipe_id: UUID
+    event_type: RecipeInteractionEvent
+    context_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class RecipeInteractionOut(_ReadModel):
+    id: UUID
+    household_id: UUID
+    user_id: UUID
+    recipe_id: UUID
+    event_type: RecipeInteractionEvent
+    context_json: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class RecipeInteractionSummaryOut(_ReadModel):
+    saved_recipe_ids: list[UUID] = Field(default_factory=list)
+    disliked_recipe_ids: list[UUID] = Field(default_factory=list)
+    cooked_recipe_ids: list[UUID] = Field(default_factory=list)
+    cooked_this_week_count: int = 0

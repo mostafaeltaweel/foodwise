@@ -381,9 +381,19 @@ export function ShoppingListPanel({
         )}
 
         {items.length > 0 && (
-          <div className="space-y-2 rounded-2xl bg-surface-subtle/80 p-4">
+          <div
+            className={`space-y-2 rounded-2xl p-4 ${
+              progressPct === 100
+                ? "fw-celebrate border border-safe/30 bg-safe-soft"
+                : "bg-surface-subtle/80"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-bold">
-              <span className="text-ink">تم شراء {boughtItems.length} من {items.length}</span>
+              <span className={progressPct === 100 ? "text-safe" : "text-ink"}>
+                {progressPct === 100
+                  ? `اكتملت قائمة مشترياتك (${items.length} أصناف)`
+                  : `تم شراء ${boughtItems.length} من ${items.length}`}
+              </span>
               <span className={progressPct === 100 ? "text-safe" : "text-brand"}>{progressPct}%</span>
             </div>
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-white">

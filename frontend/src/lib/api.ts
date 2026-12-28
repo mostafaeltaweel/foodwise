@@ -265,10 +265,60 @@ export interface Household {
   updated_at: string;
 }
 
+export type AgeGroup = "infant" | "child" | "teen" | "adult" | "senior";
+export type MemberProfileStatus = "active" | "away" | "moved_out" | "passed_away";
+export type TargetScope = "whole_household" | "selected_members";
+export type RecipeInteractionEvent = "view" | "save" | "cook" | "skip" | "dislike";
+
+export interface HouseholdUpdateInput {
+  name?: string;
+  household_size?: number;
+  default_budget_egp?: string | null;
+}
+
+export interface HouseholdMemberProfile {
+  id: string;
+  household_id: string;
+  linked_user_id: string | null;
+  display_name: string;
+  birth_year: number | null;
+  age_group: AgeGroup;
+  avatar_color: string;
+  status: MemberProfileStatus;
+  derived_age_years: number | null;
+  portion_multiplier: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HouseholdMemberProfileInput {
+  display_name: string;
+  birth_year?: number | null;
+  age_group: AgeGroup;
+  avatar_color?: string;
+}
+
+export interface HouseholdMemberProfileUpdateInput {
+  display_name?: string;
+  birth_year?: number | null;
+  age_group?: AgeGroup;
+  avatar_color?: string;
+  status?: MemberProfileStatus;
+}
+
+export interface RecipeInteractionSummary {
+  saved_recipe_ids: string[];
+  disliked_recipe_ids: string[];
+  cooked_recipe_ids: string[];
+  cooked_this_week_count: number;
+}
+
 export interface DietaryConstraint {
   id: string;
   household_id: string;
   member_user_id: string | null;
+  member_profile_id: string | null;
   constraint_type: "allergen" | "diet";
   allergen_code: AllergenCode | null;
   diet_code: DietCode | null;
@@ -281,12 +331,14 @@ export interface DietaryConstraint {
 export type DietaryConstraintInput =
   | {
       member_user_id?: string | null;
+      member_profile_id?: string | null;
       constraint_type: "allergen";
       allergen_code: AllergenCode;
       severity?: "strict" | "avoid";
     }
   | {
       member_user_id?: string | null;
+      member_profile_id?: string | null;
       constraint_type: "diet";
       diet_code: DietCode;
       severity?: "strict" | "avoid";
@@ -406,6 +458,9 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string |
     }
     throw new ApiError(res.status, detail);
   }
+  if (res.status === 204) {
+    return undefined as T;
+  }
   return (await res.json()) as T;
 }
 
@@ -419,6 +474,8 @@ export const api = {
       compare_ingredient_slugs?: string[];
       compare_metric?: ComparisonMetric;
       compare_state?: PreparationState;
+      target_scope?: TargetScope;
+      target_member_ids?: string[];
     },
   ) =>
     request<CopilotAnswer>(
@@ -437,7 +494,12 @@ export const api = {
     query_text: string,
     household_id: string | null,
     token: string | null,
-    options: { cuisine?: string | null; topK?: number } = {},
+    options: {
+      cuisine?: string | null;
+      topK?: number;
+      targetScope?: TargetScope;
+      targetMemberIds?: string[];
+    } = {},
   ) =>
     request<RecipeSearchResult>(
       "/api/v1/recipes/search",
@@ -448,6 +510,10 @@ export const api = {
           household_id,
           cuisine: options.cuisine?.trim() || null,
           top_k: options.topK ?? 25,
+          ...(options.targetScope ? { target_scope: options.targetScope } : {}),
+          ...(options.targetMemberIds && options.targetMemberIds.length > 0
+            ? { target_member_ids: options.targetMemberIds }
+            : {}),
         }),
       },
       token,
@@ -483,6 +549,45 @@ export const api = {
     payload: { name: string; household_size?: number; default_budget_egp?: string | null },
     token: string,
   ) => request<Household>("/api/v1/households", { method: "POST", body: JSON.stringify(payload) }, token),
+  updateHousehold: (householdId: string, payload: HouseholdUpdateInput, token: string) =>
+    request<Household>(
+      `/api/v1/households/${encodeURIComponent(householdId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  memberProfiles: (householdId: string, token: string, includeArchived = false) =>
+    request<HouseholdMemberProfile[]>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/member-profiles${includeArchived ? "?include_archived=true" : ""}`,
+      {},
+      token,
+    ),
+  createMemberProfile: (
+    householdId: string,
+    payload: HouseholdMemberProfileInput,
+    token: string,
+  ) =>
+    request<HouseholdMemberProfile>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/member-profiles`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateMemberProfile: (
+    householdId: string,
+    profileId: string,
+    payload: HouseholdMemberProfileUpdateInput,
+    token: string,
+  ) =>
+    request<HouseholdMemberProfile>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/member-profiles/${encodeURIComponent(profileId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteMemberProfile: (householdId: string, profileId: string, token: string) =>
+    request<void>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/member-profiles/${encodeURIComponent(profileId)}`,
+      { method: "DELETE" },
+      token,
+    ),
   dietaryConstraints: (householdId: string, token: string) =>
     request<DietaryConstraint[]>(
       `/api/v1/households/${encodeURIComponent(householdId)}/dietary-constraints`,
@@ -493,6 +598,28 @@ export const api = {
     request<DietaryConstraint>(
       `/api/v1/households/${encodeURIComponent(householdId)}/dietary-constraints`,
       { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteDietaryConstraint: (householdId: string, constraintId: string, token: string) =>
+    request<void>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/dietary-constraints/${encodeURIComponent(constraintId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  logRecipeInteraction: (
+    householdId: string,
+    payload: { recipe_id: string; event_type: RecipeInteractionEvent; context_json?: Record<string, unknown> },
+    token: string,
+  ) =>
+    request<{ id: string }>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/recipe-interactions`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  recipeInteractionSummary: (householdId: string, token: string) =>
+    request<RecipeInteractionSummary>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/recipe-interactions/summary`,
+      {},
       token,
     ),
   ingredients: (query: string, limit = 25) =>

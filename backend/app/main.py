@@ -31,7 +31,11 @@ from app.schemas import (
     HealthResponse,
     HouseholdCreate,
     HouseholdMemberOut,
+    HouseholdMemberProfileCreate,
+    HouseholdMemberProfileOut,
+    HouseholdMemberProfileUpdate,
     HouseholdOut,
+    HouseholdUpdate,
     IngredientOut,
     InventoryBatchCreate,
     InventoryBatchOut,
@@ -40,6 +44,9 @@ from app.schemas import (
     ProductPriceOut,
     ProfileOut,
     ProfileUpdate,
+    RecipeInteractionCreate,
+    RecipeInteractionOut,
+    RecipeInteractionSummaryOut,
     RecipeSearchRequest,
     RecipeSearchResponse,
     StoreInventoryReservationOut,
@@ -60,14 +67,25 @@ from app.services.copilot import (
     generate_grounded_copilot_answer,
 )
 from app.services.households import (
+    DietaryConstraintNotFoundError,
+    HouseholdNotFoundError,
+    MemberProfileNotFoundError,
     ProfileNotFoundError,
     add_dietary_constraint,
     create_household,
+    create_member_profile,
+    delete_dietary_constraint,
+    delete_member_profile,
     get_profile,
+    get_recipe_interaction_summary,
     list_dietary_constraints,
     list_household_members,
     list_households,
+    list_member_profiles,
+    log_recipe_interaction,
     submit_user_price_observation,
+    update_household,
+    update_member_profile,
     update_profile,
 )
 from app.services.inventory import (
@@ -166,6 +184,24 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ProfileNotFoundError)
     def handle_profile_not_found(_: Request, exc: ProfileNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(HouseholdNotFoundError)
+    def handle_household_not_found(_: Request, exc: HouseholdNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(MemberProfileNotFoundError)
+    def handle_member_profile_not_found(
+        _: Request,
+        exc: MemberProfileNotFoundError,
+    ) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(DietaryConstraintNotFoundError)
+    def handle_constraint_not_found(
+        _: Request,
+        exc: DietaryConstraintNotFoundError,
+    ) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
 
     @app.exception_handler(RateLimitExceededError)
@@ -458,6 +494,26 @@ def create_app(
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return list_households(conn)
 
+    @app.patch(
+        "/api/v1/households/{household_id}",
+        response_model=HouseholdOut,
+        tags=["households"],
+    )
+    def patch_household(
+        household_id: UUID,
+        payload: HouseholdUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> HouseholdOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return update_household(conn, household_id, payload)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
     @app.get(
         "/api/v1/households/{household_id}/members",
         response_model=list[HouseholdMemberOut],
@@ -470,6 +526,70 @@ def create_app(
     ) -> list[HouseholdMemberOut]:
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return list_household_members(conn, household_id)
+
+    @app.get(
+        "/api/v1/households/{household_id}/member-profiles",
+        response_model=list[HouseholdMemberProfileOut],
+        tags=["households"],
+    )
+    def get_member_profiles(
+        household_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        include_archived: Annotated[bool, Query()] = False,
+    ) -> list[HouseholdMemberProfileOut]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return list_member_profiles(conn, household_id, include_archived=include_archived)
+
+    @app.post(
+        "/api/v1/households/{household_id}/member-profiles",
+        response_model=HouseholdMemberProfileOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["households"],
+    )
+    def post_member_profile(
+        household_id: UUID,
+        payload: HouseholdMemberProfileCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> HouseholdMemberProfileOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return create_member_profile(conn, household_id, user.id, payload)
+
+    @app.patch(
+        "/api/v1/households/{household_id}/member-profiles/{profile_id}",
+        response_model=HouseholdMemberProfileOut,
+        tags=["households"],
+    )
+    def patch_member_profile(
+        household_id: UUID,
+        profile_id: UUID,
+        payload: HouseholdMemberProfileUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> HouseholdMemberProfileOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return update_member_profile(conn, household_id, profile_id, payload)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
+    @app.delete(
+        "/api/v1/households/{household_id}/member-profiles/{profile_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["households"],
+    )
+    def remove_member_profile(
+        household_id: UUID,
+        profile_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> None:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            delete_member_profile(conn, household_id, profile_id)
 
     @app.get(
         "/api/v1/households/{household_id}/dietary-constraints",
@@ -498,6 +618,48 @@ def create_app(
     ) -> DietaryConstraintOut:
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return add_dietary_constraint(conn, household_id, user.id, payload)
+
+    @app.delete(
+        "/api/v1/households/{household_id}/dietary-constraints/{constraint_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["households"],
+    )
+    def remove_dietary_constraint(
+        household_id: UUID,
+        constraint_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> None:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            delete_dietary_constraint(conn, household_id, constraint_id)
+
+    @app.post(
+        "/api/v1/households/{household_id}/recipe-interactions",
+        response_model=RecipeInteractionOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["recipes"],
+    )
+    def post_recipe_interaction(
+        household_id: UUID,
+        payload: RecipeInteractionCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> RecipeInteractionOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return log_recipe_interaction(conn, household_id, user.id, payload)
+
+    @app.get(
+        "/api/v1/households/{household_id}/recipe-interactions/summary",
+        response_model=RecipeInteractionSummaryOut,
+        tags=["recipes"],
+    )
+    def get_recipe_interactions_summary(
+        household_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> RecipeInteractionSummaryOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return get_recipe_interaction_summary(conn, household_id)
 
     @app.get(
         "/api/v1/households/{household_id}/inventory",
@@ -630,8 +792,11 @@ def create_app(
         user_id = user.id if user is not None else None
         with db.rls_transaction(user_id=user_id, role=role, pool=pool) as conn:
             constraints: Sequence[DietaryConstraintOut] = ()
+            active_profile_ids: set[UUID] | None = None
             if payload.household_id is not None:
                 constraints = _load_verified_household_constraints(conn, payload.household_id)
+                active_profiles = list_member_profiles(conn, payload.household_id)
+                active_profile_ids = {p.id for p in active_profiles}
             result = retrieve_hybrid_recipes(
                 conn,
                 query_text=payload.query_text,
@@ -640,6 +805,7 @@ def create_app(
                 constraints=constraints,
                 target_scope=payload.target_scope,
                 target_member_ids=payload.target_member_ids,
+                active_member_profile_ids=active_profile_ids,
                 cuisine=payload.cuisine,
                 top_k=payload.top_k,
                 near_expiry_days=payload.near_expiry_days,
@@ -702,8 +868,11 @@ def create_app(
         user_id = user.id if user is not None else None
         with db.rls_transaction(user_id=user_id, role=role, pool=pool) as conn:
             constraints: Sequence[DietaryConstraintOut] = ()
+            active_profile_ids: set[UUID] | None = None
             if payload.household_id is not None:
                 constraints = _load_verified_household_constraints(conn, payload.household_id)
+                active_profiles = list_member_profiles(conn, payload.household_id)
+                active_profile_ids = {p.id for p in active_profiles}
             retrieval = retrieve_hybrid_recipes(
                 conn,
                 query_text=payload.query_text,
@@ -712,6 +881,7 @@ def create_app(
                 constraints=constraints,
                 target_scope=payload.target_scope,
                 target_member_ids=payload.target_member_ids,
+                active_member_profile_ids=active_profile_ids,
                 cuisine=payload.cuisine,
                 top_k=payload.top_k,
                 near_expiry_days=payload.near_expiry_days,

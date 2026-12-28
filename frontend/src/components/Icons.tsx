@@ -154,6 +154,70 @@ export function PlusIcon({ className = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function HeartIcon({ className = "h-4.5 w-4.5", filled = false }: IconProps & { filled?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M12 20.5s-7.5-4.7-9.5-9.2C1.1 8 3 4.8 6.4 4.5c2-.2 3.7.8 4.6 2.3.9-1.5 2.6-2.5 4.6-2.3 3.4.3 5.3 3.5 3.9 6.8-2 4.5-7.5 9.2-7.5 9.2z" />
+    </svg>
+  );
+}
+
+export function CheckCircleIcon({ className = "h-4.5 w-4.5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8.5 12.2 2.4 2.4 4.8-5.1" />
+    </svg>
+  );
+}
+
+export function ThumbsDownIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M10 15v4a2 2 0 0 0 2 2l3-7V4H6.5a2 2 0 0 0-2 1.7l-1 6A2 2 0 0 0 5.5 14H10z" />
+      <path d="M15 4h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" />
+    </svg>
+  );
+}
+
+export function UsersIcon({ className = "h-4.5 w-4.5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M2.5 19.5a6.5 6.5 0 0 1 13 0" />
+      <circle cx="17" cy="9" r="2.6" />
+      <path d="M17.5 14.5a5 5 0 0 1 4 5" />
+    </svg>
+  );
+}
+
+export function EditIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </svg>
+  );
+}
+
+export function ChefHatIcon({ className = "h-4.5 w-4.5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6 13.5V19h12v-5.5" />
+      <path d="M6 13.5a4 4 0 0 1-1.2-7.8A4.5 4.5 0 0 1 12 3a4.5 4.5 0 0 1 7.2 2.7A4 4 0 0 1 18 13.5" />
+      <path d="M6 16.5h12" />
+    </svg>
+  );
+}
+
 export function InlineVoiceMicButton({
   listening,
   transcribing,

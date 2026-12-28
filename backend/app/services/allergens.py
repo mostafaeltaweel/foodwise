@@ -149,12 +149,14 @@ def extract_active_allergen_codes(
     *,
     target_scope: TargetScope = "whole_household",
     target_member_ids: Collection[UUID] | None = None,
+    active_member_profile_ids: Collection[UUID] | None = None,
 ) -> frozenset[AllergenCode]:
     """Return active EU-14 allergen codes using the Household Safety Union Rule."""
     effective = resolve_effective_constraints(
         constraints,
         target_scope=target_scope,
         target_member_ids=target_member_ids,
+        active_member_profile_ids=active_member_profile_ids,
     )
     codes: set[AllergenCode] = set()
     for rule in effective:

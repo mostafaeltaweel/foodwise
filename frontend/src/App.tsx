@@ -12,6 +12,8 @@ import {
   type CopilotAnswer,
   type DietaryConstraint,
   type DerivedExpiryStatus,
+  type Household,
+  type HouseholdMemberProfile,
   type Ingredient,
   type InventoryBatch,
   type PreparationState,
@@ -20,8 +22,10 @@ import {
   type RecipeHit,
   type RecipeSearchResult,
   type StorageLocation,
+  type TargetScope,
   type UserProfile,
 } from "./lib/api";
+import { FamilyHubPanel } from "./FamilyHubPanel";
 import {
   ShoppingListPanel,
   buildShoppingNeedItem,
@@ -40,12 +44,16 @@ import {
   BarcodeScanIcon,
   BookOpenIcon,
   CameraIcon,
+  CheckCircleIcon,
+  ChefHatIcon,
   CloseIcon,
+  HeartIcon,
   InlineVoiceMicButton,
   SearchIcon,
   ShieldCheckIcon,
   ShoppingBagIcon,
   SparklessChatIcon,
+  ThumbsDownIcon,
   UserIcon,
 } from "./components/Icons";
 import { supabase } from "./lib/supabase";
@@ -142,16 +150,6 @@ function formatDate(date: string | null): string {
   if (!date) return "غير مسجل";
   const [year, month, day] = date.split("-");
   return year && month && day ? `${day}/${month}/${year}` : date;
-}
-
-function constraintLabel(constraint: DietaryConstraint): string {
-  if (constraint.constraint_type === "allergen" && constraint.allergen_code) {
-    return `حساسية من ${ALLERGEN_LABELS[constraint.allergen_code]}`;
-  }
-  if (constraint.constraint_type === "diet" && constraint.diet_code) {
-    return "قيد غذائي محفوظ؛ لا يُستخدم حاليًا في فلترة الوصفات";
-  }
-  return "قيد غير مكتمل";
 }
 
 function Banner({ tone, children }: { tone: "warn" | "danger" | "ok"; children: React.ReactNode }) {
@@ -748,20 +746,181 @@ function formatCuisineLabel(cuisine: string | null): string | null {
   return found ? found.label : cuisine;
 }
 
+const GUEST_REACTIONS_KEY = "foodwise_guest_reactions_v1";
+
+interface LocalReactionState {
+  savedIds: string[];
+  dislikedIds: string[];
+  cookedIds: string[];
+  cookedThisWeek: number;
+}
+
+function loadGuestReactions(): LocalReactionState {
+  try {
+    const raw = window.localStorage.getItem(GUEST_REACTIONS_KEY);
+    if (!raw) return { savedIds: [], dislikedIds: [], cookedIds: [], cookedThisWeek: 0 };
+    const parsed = JSON.parse(raw) as Partial<LocalReactionState>;
+    return {
+      savedIds: Array.isArray(parsed.savedIds) ? parsed.savedIds : [],
+      dislikedIds: Array.isArray(parsed.dislikedIds) ? parsed.dislikedIds : [],
+      cookedIds: Array.isArray(parsed.cookedIds) ? parsed.cookedIds : [],
+      cookedThisWeek: typeof parsed.cookedThisWeek === "number" ? parsed.cookedThisWeek : 0,
+    };
+  } catch {
+    return { savedIds: [], dislikedIds: [], cookedIds: [], cookedThisWeek: 0 };
+  }
+}
+
+function saveGuestReactions(state: LocalReactionState): void {
+  try {
+    window.localStorage.setItem(GUEST_REACTIONS_KEY, JSON.stringify(state));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+function MealScopeBar({
+  activeMembers,
+  constraints,
+  allergenLabels,
+  targetScope,
+  selectedMemberIds,
+  onSelectWhole,
+  onToggleMember,
+  onOpenFamily,
+}: {
+  activeMembers: HouseholdMemberProfile[];
+  constraints: DietaryConstraint[];
+  allergenLabels: Record<AllergenCode, string>;
+  targetScope: TargetScope;
+  selectedMemberIds: string[];
+  onSelectWhole: () => void;
+  onToggleMember: (memberId: string) => void;
+  onOpenFamily: () => void;
+}) {
+  if (activeMembers.length === 0) return null;
+
+  const selectedSet = new Set(selectedMemberIds);
+  const eatingMembers =
+    targetScope === "whole_household"
+      ? activeMembers
+      : activeMembers.filter((m) => selectedSet.has(m.id));
+  const eatingIds = new Set(eatingMembers.map((m) => m.id));
+  const hasInfant = eatingMembers.some((m) => m.age_group === "infant");
+
+  // Compute deterministic portion sum from exact server-provided multipliers
+  const estimatedServings = eatingMembers
+    .reduce((sum, m) => sum + Number(m.portion_multiplier || "1"), 0)
+    .toFixed(1)
+    .replace(/\.0$/, "");
+
+  const effectiveAllergens = Array.from(
+    new Set(
+      constraints
+        .filter((c): c is DietaryConstraint & { allergen_code: AllergenCode } => {
+          if (c.constraint_type !== "allergen" || !c.allergen_code) return false;
+          if (!c.member_profile_id && !c.member_user_id) return true;
+          if (targetScope === "whole_household") {
+            return !c.member_profile_id || activeMembers.some((m) => m.id === c.member_profile_id);
+          }
+          return Boolean(c.member_profile_id && eatingIds.has(c.member_profile_id));
+        })
+        .map((c) => allergenLabels[c.allergen_code]),
+    ),
+  );
+
+  return (
+    <div className="fw-card space-y-2.5 px-4 py-3.5 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-extrabold text-ink">مين هياكل الوجبة؟</span>
+        <div className="flex flex-wrap items-center gap-3 text-muted">
+          <span>تقدير الحصص: <strong className="text-ink">{estimatedServings}</strong></span>
+          <button type="button" onClick={onOpenFamily} className="font-bold text-brand hover:underline">
+            إدارة الأسرة
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onSelectWhole}
+          className={`rounded-full border px-3.5 py-1.5 text-xs font-bold ${
+            targetScope === "whole_household"
+              ? "border-brand bg-brand text-white"
+              : "bg-white text-ink hover:border-brand"
+          }`}
+        >
+          الأسرة بالكامل
+        </button>
+        {activeMembers.map((member) => {
+          const active = targetScope === "selected_members" && selectedSet.has(member.id);
+          return (
+            <button
+              key={member.id}
+              type="button"
+              onClick={() => onToggleMember(member.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold ${
+                active
+                  ? "border-brand bg-brand-soft text-brand"
+                  : targetScope === "whole_household"
+                    ? "bg-canvas text-ink hover:border-brand"
+                    : "bg-white text-muted opacity-70 hover:opacity-100"
+              }`}
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: member.avatar_color }}
+                aria-hidden="true"
+              />
+              <span>{member.display_name}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium text-muted">
+        <span>
+          الحماية المفعّلة:{" "}
+          <strong className={effectiveAllergens.length > 0 ? "text-safe" : "text-ink"}>
+            {effectiveAllergens.length > 0 ? effectiveAllergens.join("، ") : "لا توجد حساسيات لهذه الوجبة"}
+          </strong>
+        </span>
+        {hasInfant && (
+          <span className="font-bold text-brand">
+            تنبيه للرضّع: تجنّب العسل تحت عمر سنة، وقلّل الملح والسكر.
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RecipeDetailModal({
   recipe,
   hasVerifiedConstraints,
+  isSaved,
+  isCooked,
+  onToggleSave,
+  onMarkCooked,
+  onToggleDislike,
   onAddShoppingNeeds,
   onOpenShoppingList,
   onClose,
 }: {
   recipe: RecipeHit;
   hasVerifiedConstraints: boolean;
+  isSaved: boolean;
+  isCooked: boolean;
+  onToggleSave: (recipeId: string) => void;
+  onMarkCooked: (recipe: RecipeHit) => void;
+  onToggleDislike: (recipe: RecipeHit) => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
   onOpenShoppingList: () => void;
   onClose: () => void;
 }) {
   const [addedToast, setAddedToast] = useState<string | null>(null);
+  const [cookCelebrated, setCookCelebrated] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -957,7 +1116,51 @@ function RecipeDetailModal({
             )}
           </section>
 
-          <div className="flex flex-col gap-3 border-t pt-5 sm:flex-row">
+          <div className="flex flex-wrap items-center gap-2 border-t pt-5">
+            <button
+              type="button"
+              onClick={() => onToggleSave(recipe.recipe_id)}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 text-xs font-bold ${
+                isSaved
+                  ? "fw-pop border-danger/35 bg-danger-soft text-danger"
+                  : "bg-white text-ink hover:border-danger/35 hover:text-danger"
+              }`}
+            >
+              <HeartIcon className="h-4 w-4" filled={isSaved} />
+              <span>{isSaved ? "في المفضلة" : "حفظ في المفضلة"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onMarkCooked(recipe);
+                setCookCelebrated(true);
+                window.setTimeout(() => setCookCelebrated(false), 1200);
+              }}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-xs font-bold ${
+                cookCelebrated
+                  ? "fw-celebrate bg-safe text-white"
+                  : isCooked
+                    ? "border border-safe/35 bg-safe-soft text-safe"
+                    : "bg-safe text-white hover:opacity-95"
+              }`}
+            >
+              <CheckCircleIcon className="h-4 w-4" />
+              <span>{cookCelebrated ? "بالهنا والشفا!" : isCooked ? "تم طبخها سابقًا" : "طبخناها اليوم"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleDislike(recipe);
+                onClose();
+              }}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border bg-white px-3.5 text-xs font-semibold text-muted hover:border-danger/40 hover:text-danger"
+            >
+              <ThumbsDownIcon className="h-4 w-4" />
+              <span>غير مناسبة لنا</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-3 sm:flex-row">
             <a
               href={youtubeUrl}
               target="_blank"
@@ -1020,15 +1223,31 @@ function CopilotPanel({
   householdId,
   firstName,
   hasVerifiedConstraints,
+  targetScope,
+  targetMemberIds,
+  savedRecipeIds,
+  cookedRecipeIds,
+  onToggleSave,
+  onMarkCooked,
+  onToggleDislike,
   onAddShoppingNeeds,
   onOpenShoppingList,
+  scopeBar,
 }: {
   token: string | null;
   householdId: string | null;
   firstName: string | null;
   hasVerifiedConstraints: boolean;
+  targetScope: TargetScope;
+  targetMemberIds: string[];
+  savedRecipeIds: Set<string>;
+  cookedRecipeIds: Set<string>;
+  onToggleSave: (recipeId: string) => void;
+  onMarkCooked: (recipe: RecipeHit) => void;
+  onToggleDislike: (recipe: RecipeHit) => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
   onOpenShoppingList: () => void;
+  scopeBar?: React.ReactNode;
 }) {
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState<CopilotConversationTurn[]>([]);
@@ -1071,15 +1290,24 @@ function CopilotPanel({
 
     setBusy(true);
     try {
+      const scopeExtras =
+        householdId && targetScope === "selected_members" && targetMemberIds.length > 0
+          ? { target_scope: targetScope, target_member_ids: targetMemberIds }
+          : {};
       const answer = await api.copilot(
         cleaned,
         householdId,
         token,
-        compare
+        compare || Object.keys(scopeExtras).length > 0
           ? {
-              compare_ingredient_slugs: compare.slugs,
-              compare_metric: compare.metric,
-              compare_state: compare.state,
+              ...(compare
+                ? {
+                    compare_ingredient_slugs: compare.slugs,
+                    compare_metric: compare.metric,
+                    compare_state: compare.state,
+                  }
+                : {}),
+              ...scopeExtras,
             }
           : undefined,
       );
@@ -1149,6 +1377,7 @@ function CopilotPanel({
 
   return (
     <div className="fw-enter mx-auto w-full max-w-4xl space-y-6">
+      {scopeBar}
       <section className="fw-card space-y-5 p-5 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -1377,6 +1606,11 @@ function CopilotPanel({
         <RecipeDetailModal
           recipe={selectedRecipe}
           hasVerifiedConstraints={hasVerifiedConstraints}
+          isSaved={savedRecipeIds.has(selectedRecipe.recipe_id)}
+          isCooked={cookedRecipeIds.has(selectedRecipe.recipe_id)}
+          onToggleSave={onToggleSave}
+          onMarkCooked={onMarkCooked}
+          onToggleDislike={onToggleDislike}
           onAddShoppingNeeds={onAddShoppingNeeds}
           onOpenShoppingList={onOpenShoppingList}
           onClose={() => setSelectedRecipe(null)}
@@ -1390,21 +1624,46 @@ function SearchPanel({
   token,
   householdId,
   hasVerifiedConstraints,
+  targetScope,
+  targetMemberIds,
+  savedRecipeIds,
+  dislikedRecipeIds,
+  cookedRecipeIds,
+  cookedThisWeek,
+  onToggleSave,
+  onMarkCooked,
+  onToggleDislike,
+  onUndoDislike,
   initialQuery,
   onConsumeInitialQuery,
   onAddShoppingNeeds,
   onOpenShoppingList,
+  scopeBar,
 }: {
   token: string | null;
   householdId: string | null;
   hasVerifiedConstraints: boolean;
+  targetScope: TargetScope;
+  targetMemberIds: string[];
+  savedRecipeIds: Set<string>;
+  dislikedRecipeIds: Set<string>;
+  cookedRecipeIds: Set<string>;
+  cookedThisWeek: number;
+  onToggleSave: (recipeId: string) => void;
+  onMarkCooked: (recipe: RecipeHit) => void;
+  onToggleDislike: (recipe: RecipeHit) => void;
+  onUndoDislike: (recipeId: string) => void;
   initialQuery: string | null;
   onConsumeInitialQuery: () => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
   onOpenShoppingList: () => void;
+  scopeBar?: React.ReactNode;
 }) {
   const [q, setQ] = useState(initialQuery ?? "");
   const [cuisine, setCuisine] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [lastHiddenRecipe, setLastHiddenRecipe] = useState<{ id: string; title: string } | null>(null);
+  const [popId, setPopId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [res, setRes] = useState<RecipeSearchResult | null>(null);
   const [selectedRecipe, setSelectedRecipe] = useState<RecipeHit | null>(null);
@@ -1412,6 +1671,7 @@ function SearchPanel({
   const [busy, setBusy] = useState(false);
   const requestSequence = useRef(0);
   const pageSize = 6;
+  const scopeKey = targetScope === "selected_members" ? targetMemberIds.slice().sort().join(",") : "whole";
   const loadRecipes = async (queryText: string, selectedCuisine = cuisine) => {
     const sequence = ++requestSequence.current;
     setBusy(true);
@@ -1421,6 +1681,9 @@ function SearchPanel({
       const result = await api.searchRecipes(queryText, householdId, token, {
         cuisine: selectedCuisine || null,
         topK: 25,
+        ...(householdId && targetScope === "selected_members" && targetMemberIds.length > 0
+          ? { targetScope, targetMemberIds }
+          : {}),
       });
       if (sequence === requestSequence.current) setRes(result);
     } catch (error) {
@@ -1435,9 +1698,9 @@ function SearchPanel({
       setQ(initialQuery);
       onConsumeInitialQuery();
     }
-    void loadRecipes(seedQuery, "");
+    void loadRecipes(seedQuery, cuisine);
     return () => { requestSequence.current += 1; };
-  }, [householdId, token, initialQuery]);
+  }, [householdId, token, initialQuery, scopeKey]);
 
   const go = async (e: FormEvent) => {
     e.preventDefault();
@@ -1447,15 +1710,41 @@ function SearchPanel({
     setQ(transcript);
     void loadRecipes(transcript.trim());
   }, token);
-  const recipes = res?.recipes ?? [];
+  const rawRecipes = res?.recipes ?? [];
+  const recipes = rawRecipes.filter((r) => {
+    if (dislikedRecipeIds.has(r.recipe_id)) return false;
+    if (favoritesOnly && !savedRecipeIds.has(r.recipe_id)) return false;
+    return true;
+  });
   const pageCount = Math.ceil(recipes.length / pageSize);
   const visibleRecipes = recipes.slice((page - 1) * pageSize, page * pageSize);
+
+  const triggerSave = (recipeId: string) => {
+    onToggleSave(recipeId);
+    setPopId(recipeId);
+    window.setTimeout(() => setPopId((cur) => (cur === recipeId ? null : cur)), 380);
+  };
+
+  const triggerDislike = (recipe: RecipeHit) => {
+    onToggleDislike(recipe);
+    setLastHiddenRecipe({ id: recipe.recipe_id, title: recipe.title_ar });
+  };
+
   return (
-    <div className="fw-enter mx-auto w-full max-w-6xl space-y-6">
+    <div className="fw-enter mx-auto w-full max-w-6xl space-y-5">
+      {scopeBar}
       <section className="fw-card space-y-5 p-5 sm:p-7">
-        <div className="space-y-1">
-          <h2 className="text-2xl font-extrabold text-ink">الوصفات</h2>
-          <p className="text-sm text-muted">ابحث باسم الأكلة أو بأي مكوّن متوفر لديك.</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-2xl font-extrabold text-ink">الوصفات</h2>
+            <p className="text-sm text-muted">ابحث باسم الأكلة أو بأي مكوّن متوفر لديك.</p>
+          </div>
+          {cookedThisWeek > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-safe/25 bg-safe-soft px-3.5 py-1.5 text-xs font-bold text-safe">
+              <ChefHatIcon className="h-4 w-4" />
+              <span>طبختم {cookedThisWeek} {cookedThisWeek === 1 ? "وصفة" : "وصفات"} هذا الأسبوع</span>
+            </span>
+          )}
         </div>
 
         {/* Unified recipe search bar with inline mic icon */}
@@ -1494,14 +1783,29 @@ function SearchPanel({
             type="button"
             disabled={busy}
             onClick={() => {
+              setFavoritesOnly(false);
               setCuisine("");
+              setPage(1);
               void loadRecipes(q.trim(), "");
             }}
             className={`rounded-full border px-4 py-1.5 text-xs font-bold ${
-              cuisine === "" ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
+              cuisine === "" && !favoritesOnly ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
             }`}
           >
             الكل
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFavoritesOnly((cur) => !cur);
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1 rounded-full border px-4 py-1.5 text-xs font-bold ${
+              favoritesOnly ? "border-danger bg-danger text-white" : "bg-white text-ink hover:border-danger hover:text-danger"
+            }`}
+          >
+            <HeartIcon className="h-3.5 w-3.5" filled={favoritesOnly} />
+            <span>المفضلة ({savedRecipeIds.size})</span>
           </button>
           {RECIPE_CUISINES.map((option) => {
             const active = cuisine === option.value;
@@ -1526,6 +1830,21 @@ function SearchPanel({
       </section>
 
       {err && <Banner tone="danger">{err}</Banner>}
+      {lastHiddenRecipe && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-surface-subtle px-4 py-2.5 text-xs font-semibold">
+          <span>تم إخفاء «{lastHiddenRecipe.title}» من اقتراحاتكم.</span>
+          <button
+            type="button"
+            onClick={() => {
+              onUndoDislike(lastHiddenRecipe.id);
+              setLastHiddenRecipe(null);
+            }}
+            className="font-bold text-brand hover:underline"
+          >
+            تراجع
+          </button>
+        </div>
+      )}
       {res && res.safety_notices_ar.length > 0 && <Banner tone="danger">{res.safety_notices_ar.join(" · ")}</Banner>}
 
       {busy && (
@@ -1559,43 +1878,65 @@ function SearchPanel({
               const verifiedSafe = hasVerifiedConstraints || (res?.active_allergens.length ?? 0) > 0;
               const cuisineLabel = formatCuisineLabel(r.cuisine);
               const coveragePct = Math.min(100, Math.round(Number(r.pantry_coverage_ratio || "0") * 100));
+              const isSaved = savedRecipeIds.has(r.recipe_id);
+              const isCooked = cookedRecipeIds.has(r.recipe_id);
               return (
-                <button
+                <article
                   key={r.slug}
-                  type="button"
-                  onClick={() => setSelectedRecipe(r)}
                   className="fw-card-interactive group flex flex-col overflow-hidden text-right"
                 >
                   <div className="relative h-52 w-full overflow-hidden bg-surface-subtle">
-                    {r.image_url ? (
-                      <img
-                        src={r.image_url}
-                        alt={r.title_ar}
-                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-muted">
-                        <BookOpenIcon className="h-8 w-8 opacity-40" />
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecipe(r)}
+                      className="block h-full w-full"
+                    >
+                      {r.image_url ? (
+                        <img
+                          src={r.image_url}
+                          alt={r.title_ar}
+                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-muted">
+                          <BookOpenIcon className="h-8 w-8 opacity-40" />
+                        </div>
+                      )}
+                    </button>
                     {cuisineLabel && (
-                      <span className="absolute top-3 right-3 rounded-full bg-white/92 px-3 py-1 text-xs font-bold text-ink shadow-xs backdrop-blur-xs">
+                      <span className="pointer-events-none absolute top-3 right-3 rounded-full bg-white/92 px-3 py-1 text-xs font-bold text-ink shadow-xs backdrop-blur-xs">
                         {cuisineLabel}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      aria-label={isSaved ? `إزالة ${r.title_ar} من المفضلة` : `إضافة ${r.title_ar} للمفضلة`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerSave(r.recipe_id);
+                      }}
+                      className={`absolute top-3 left-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/92 shadow-xs backdrop-blur-xs ${
+                        isSaved ? "text-danger" : "text-muted hover:text-danger"
+                      } ${popId === r.recipe_id ? "fw-pop" : ""}`}
+                    >
+                      <HeartIcon className="h-4.5 w-4.5" filled={isSaved} />
+                    </button>
                   </div>
                   <div className="flex flex-1 flex-col justify-between gap-4 p-5">
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <h3 className="text-lg font-extrabold text-ink group-hover:text-brand">{r.title_ar}</h3>
-                      </div>
+                    <button type="button" onClick={() => setSelectedRecipe(r)} className="space-y-2.5 text-right">
+                      <h3 className="text-lg font-extrabold text-ink group-hover:text-brand">{r.title_ar}</h3>
                       <div className="flex flex-wrap items-center gap-2">
                         <AllergenSafetyPill hasVerifiedConstraints={verifiedSafe} />
                         <span className="rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-semibold text-muted">
                           {r.ingredients.length} مكوّن
                         </span>
+                        {isCooked && (
+                          <span className="rounded-full bg-safe-soft px-2.5 py-1 text-xs font-bold text-safe">
+                            طُبخت
+                          </span>
+                        )}
                       </div>
                       {r.matched_pantry_slugs.length > 0 && (
                         <div className="space-y-1 pt-1">
@@ -1608,13 +1949,36 @@ function SearchPanel({
                           </div>
                         </div>
                       )}
-                    </div>
-                    <div className="flex items-center justify-between border-t pt-3 text-xs font-bold text-brand">
-                      <span>المكونات وخطوات التحضير</span>
-                      <span className="transition-transform group-hover:-translate-x-1">←</span>
+                    </button>
+                    <div className="flex items-center justify-between gap-2 border-t pt-3 text-xs font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecipe(r)}
+                        className="text-brand hover:underline"
+                      >
+                        التفاصيل والخطوات
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onMarkCooked(r)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-safe-soft px-2.5 py-1 text-[11px] font-bold text-safe hover:bg-safe hover:text-white"
+                        >
+                          <CheckCircleIcon className="h-3.5 w-3.5" />
+                          <span>طبخناها</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`إخفاء ${r.title_ar}`}
+                          onClick={() => triggerDislike(r)}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border text-muted hover:border-danger/40 hover:text-danger"
+                        >
+                          <ThumbsDownIcon className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </button>
+                </article>
               );
             })}
           </div>
@@ -1657,6 +2021,11 @@ function SearchPanel({
         <RecipeDetailModal
           recipe={selectedRecipe}
           hasVerifiedConstraints={hasVerifiedConstraints || (res?.active_allergens.length ?? 0) > 0}
+          isSaved={savedRecipeIds.has(selectedRecipe.recipe_id)}
+          isCooked={cookedRecipeIds.has(selectedRecipe.recipe_id)}
+          onToggleSave={onToggleSave}
+          onMarkCooked={onMarkCooked}
+          onToggleDislike={onToggleDislike}
           onAddShoppingNeeds={onAddShoppingNeeds}
           onOpenShoppingList={onOpenShoppingList}
           onClose={() => setSelectedRecipe(null)}
@@ -2914,14 +3283,19 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
+  const [household, setHousehold] = useState<Household | null>(null);
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [householdName, setHouseholdName] = useState("");
   const [householdLoadState, setHouseholdLoadState] = useState<HouseholdLoadState>("idle");
   const [householdNameInput, setHouseholdNameInput] = useState("");
   const [householdSize, setHouseholdSize] = useState(1);
+  const [memberProfiles, setMemberProfiles] = useState<HouseholdMemberProfile[]>([]);
   const [constraints, setConstraints] = useState<DietaryConstraint[]>([]);
-  const [constraintsLoadState, setConstraintsLoadState] = useState<HouseholdLoadState>("idle");
-  const [selectedAllergen, setSelectedAllergen] = useState<AllergenCode>("milk");
+  const [, setConstraintsLoadState] = useState<HouseholdLoadState>("idle");
+  const [mealTargetScope, setMealTargetScope] = useState<TargetScope>("whole_household");
+  const [selectedMealMemberIds, setSelectedMealMemberIds] = useState<string[]>([]);
+  const [reactionState, setReactionState] = useState<LocalReactionState>(() => loadGuestReactions());
+  const [reactionToast, setReactionToast] = useState<string | null>(null);
   const [barcodePrefill, setBarcodePrefill] = useState<BarcodeInventoryPrefill | null>(null);
   const [recipeSeedQuery, setRecipeSeedQuery] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -3075,11 +3449,16 @@ export default function App() {
     let cancelled = false;
     if (!token) {
       setProfile(null);
+      setHousehold(null);
       setHouseholdId(null);
       setHouseholdName("");
       setHouseholdLoadState("idle");
+      setMemberProfiles([]);
       setConstraints([]);
       setConstraintsLoadState("idle");
+      setMealTargetScope("whole_household");
+      setSelectedMealMemberIds([]);
+      setReactionState(loadGuestReactions());
       return;
     }
 
@@ -3093,8 +3472,10 @@ export default function App() {
       })
       .catch(() => undefined);
 
+    setHousehold(null);
     setHouseholdId(null);
     setHouseholdName("");
+    setMemberProfiles([]);
     setConstraints([]);
     setConstraintsLoadState("idle");
     setSetupFeedback(null);
@@ -3103,13 +3484,15 @@ export default function App() {
       .households(token)
       .then((households) => {
         if (cancelled) return;
-        const household = households[0] ?? null;
-        setHouseholdId(household?.id ?? null);
-        setHouseholdName(household?.name ?? "");
+        const first = households[0] ?? null;
+        setHousehold(first);
+        setHouseholdId(first?.id ?? null);
+        setHouseholdName(first?.name ?? "");
         setHouseholdLoadState("ready");
       })
       .catch(() => {
         if (cancelled) return;
+        setHousehold(null);
         setHouseholdId(null);
         setHouseholdName("");
         setHouseholdLoadState("error");
@@ -3124,16 +3507,29 @@ export default function App() {
     let cancelled = false;
     if (!token || !householdId) {
       setConstraints([]);
+      setMemberProfiles([]);
       setConstraintsLoadState("idle");
       return;
     }
 
     setConstraintsLoadState("loading");
-    api
-      .dietaryConstraints(householdId, token)
-      .then((items) => {
+    Promise.all([
+      api.dietaryConstraints(householdId, token),
+      api.memberProfiles(householdId, token, true).catch(() => [] as HouseholdMemberProfile[]),
+      api.recipeInteractionSummary(householdId, token).catch(() => null),
+    ])
+      .then(([items, profiles, summary]) => {
         if (cancelled) return;
         setConstraints(items);
+        setMemberProfiles(profiles);
+        if (summary) {
+          setReactionState({
+            savedIds: summary.saved_recipe_ids,
+            dislikedIds: summary.disliked_recipe_ids,
+            cookedIds: summary.cooked_recipe_ids,
+            cookedThisWeek: summary.cooked_this_week_count,
+          });
+        }
         setConstraintsLoadState("ready");
       })
       .catch(() => {
@@ -3153,15 +3549,16 @@ export default function App() {
     setSetupBusy(true);
     setSetupFeedback(null);
     try {
-      const household = await api.createHousehold(
+      const created = await api.createHousehold(
         { name: householdNameInput.trim(), household_size: householdSize },
         token,
       );
-      setHouseholdId(household.id);
-      setHouseholdName(household.name);
+      setHousehold(created);
+      setHouseholdId(created.id);
+      setHouseholdName(created.name);
       setHouseholdNameInput("");
       setHouseholdLoadState("ready");
-      setSetupFeedback({ tone: "ok", text: "تم إنشاء الأسرة. أضف قيود الحساسية التي تنطبق عليها." });
+      setSetupFeedback({ tone: "ok", text: "تم إنشاء الأسرة. أضف أفرادها وقيود الحساسية الآن." });
     } catch (error) {
       setSetupFeedback({ tone: "danger", text: householdErrorMessage(error) });
     } finally {
@@ -3169,27 +3566,123 @@ export default function App() {
     }
   };
 
-  const addAllergenConstraint = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!token || !householdId) return;
+  const showReactionToast = useCallback((text: string) => {
+    setReactionToast(text);
+    window.setTimeout(() => {
+      setReactionToast((cur) => (cur === text ? null : cur));
+    }, 2800);
+  }, []);
 
-    setSetupBusy(true);
-    setSetupFeedback(null);
-    try {
-      const constraint = await api.addDietaryConstraint(
-        householdId,
-        { constraint_type: "allergen", allergen_code: selectedAllergen },
-        token,
-      );
-      setConstraints((current) => [...current, constraint]);
-      setConstraintsLoadState("ready");
-      setSetupFeedback({ tone: "ok", text: "تم تسجيل قيد الحساسية للأسرة." });
-    } catch (error) {
-      setSetupFeedback({ tone: "danger", text: householdErrorMessage(error) });
-    } finally {
-      setSetupBusy(false);
-    }
-  };
+  const handleToggleSaveRecipe = useCallback(
+    (recipeId: string) => {
+      const alreadySaved = reactionState.savedIds.includes(recipeId);
+      const nextSaved = alreadySaved
+        ? reactionState.savedIds.filter((id) => id !== recipeId)
+        : [...reactionState.savedIds, recipeId];
+      const nextState = { ...reactionState, savedIds: nextSaved };
+      setReactionState(nextState);
+      if (token && householdId) {
+        void api
+          .logRecipeInteraction(
+            householdId,
+            {
+              recipe_id: recipeId,
+              event_type: "save",
+              context_json: alreadySaved ? { removed: true } : {},
+            },
+            token,
+          )
+          .catch(() => undefined);
+      } else {
+        saveGuestReactions(nextState);
+      }
+      showReactionToast(alreadySaved ? "تمت إزالة الوصفة من المفضلة." : "تم حفظ الوصفة في مفضلات الأسرة.");
+    },
+    [householdId, reactionState, showReactionToast, token],
+  );
+
+  const handleMarkRecipeCooked = useCallback(
+    (recipe: RecipeHit) => {
+      const nextCooked = reactionState.cookedIds.includes(recipe.recipe_id)
+        ? reactionState.cookedIds
+        : [...reactionState.cookedIds, recipe.recipe_id];
+      const nextState = {
+        ...reactionState,
+        cookedIds: nextCooked,
+        cookedThisWeek: reactionState.cookedThisWeek + 1,
+      };
+      setReactionState(nextState);
+      if (token && householdId) {
+        void api
+          .logRecipeInteraction(
+            householdId,
+            { recipe_id: recipe.recipe_id, event_type: "cook" },
+            token,
+          )
+          .catch(() => undefined);
+      } else {
+        saveGuestReactions(nextState);
+      }
+      showReactionToast(`بالهنا والشفا! سُجلت «${recipe.title_ar}» كوجبة مطبوخة اليوم.`);
+    },
+    [householdId, reactionState, showReactionToast, token],
+  );
+
+  const handleToggleDislikeRecipe = useCallback(
+    (recipe: RecipeHit) => {
+      const nextDisliked = reactionState.dislikedIds.includes(recipe.recipe_id)
+        ? reactionState.dislikedIds
+        : [...reactionState.dislikedIds, recipe.recipe_id];
+      const nextState = { ...reactionState, dislikedIds: nextDisliked };
+      setReactionState(nextState);
+      if (token && householdId) {
+        void api
+          .logRecipeInteraction(
+            householdId,
+            { recipe_id: recipe.recipe_id, event_type: "dislike" },
+            token,
+          )
+          .catch(() => undefined);
+      } else {
+        saveGuestReactions(nextState);
+      }
+    },
+    [householdId, reactionState, token],
+  );
+
+  const handleUndoDislikeRecipe = useCallback(
+    (recipeId: string) => {
+      const nextState = {
+        ...reactionState,
+        dislikedIds: reactionState.dislikedIds.filter((id) => id !== recipeId),
+      };
+      setReactionState(nextState);
+      if (token && householdId) {
+        void api
+          .logRecipeInteraction(
+            householdId,
+            { recipe_id: recipeId, event_type: "dislike", context_json: { removed: true } },
+            token,
+          )
+          .catch(() => undefined);
+      } else {
+        saveGuestReactions(nextState);
+      }
+    },
+    [householdId, reactionState, token],
+  );
+
+  const handleToggleMealMember = useCallback((memberId: string) => {
+    setMealTargetScope("selected_members");
+    setSelectedMealMemberIds((prev) => {
+      const next = prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId];
+      if (next.length === 0) {
+        setMealTargetScope("whole_household");
+        return [];
+      }
+      return next;
+    });
+  }, []);
 
   const saveProfileDetails = async (event: FormEvent) => {
     event.preventDefault();
@@ -3214,10 +3707,38 @@ export default function App() {
   };
 
   const pendingShoppingCount = shoppingItems.filter((item) => !item.checked).length;
-  const activeAllergens = constraints
-    .filter((c): c is DietaryConstraint & { allergen_code: AllergenCode } => c.constraint_type === "allergen" && c.allergen_code !== null)
-    .map((c) => ALLERGEN_LABELS[c.allergen_code]);
+  const activeMemberProfiles = memberProfiles.filter((m) => m.status === "active");
+  const activeAllergens = Array.from(
+    new Set(
+      constraints
+        .filter((c): c is DietaryConstraint & { allergen_code: AllergenCode } => {
+          if (c.constraint_type !== "allergen" || c.allergen_code === null) return false;
+          if (!c.member_profile_id) return true;
+          return activeMemberProfiles.some((m) => m.id === c.member_profile_id);
+        })
+        .map((c) => ALLERGEN_LABELS[c.allergen_code]),
+    ),
+  );
   const hasVerifiedConstraints = activeAllergens.length > 0;
+  const savedRecipeSet = new Set(reactionState.savedIds);
+  const dislikedRecipeSet = new Set(reactionState.dislikedIds);
+  const cookedRecipeSet = new Set(reactionState.cookedIds);
+  const mealScopeBarNode =
+    token && householdId && activeMemberProfiles.length > 0 ? (
+      <MealScopeBar
+        activeMembers={activeMemberProfiles}
+        constraints={constraints}
+        allergenLabels={ALLERGEN_LABELS}
+        targetScope={mealTargetScope}
+        selectedMemberIds={selectedMealMemberIds}
+        onSelectWhole={() => {
+          setMealTargetScope("whole_household");
+          setSelectedMealMemberIds([]);
+        }}
+        onToggleMember={handleToggleMealMember}
+        onOpenFamily={() => setTab("account")}
+      />
+    ) : null;
   const firstName = profile?.full_name?.trim().split(/\s+/)[0] || null;
 
   const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
@@ -3442,58 +3963,31 @@ export default function App() {
               </section>
             )}
 
-            {token && householdLoadState === "ready" && householdId && (
-              <section className="fw-card mx-auto w-full max-w-2xl space-y-5 p-6 sm:p-8">
-                <div className="space-y-1">
-                  <h2 className="text-xl font-extrabold">درع حساسية الأسرة ({householdName || "الأسرة"})</h2>
-                  <p className="text-sm leading-relaxed text-muted">
-                    يحظر النظام تلقائيًا أي وصفة تحتوي على مسببات الحساسية المسجلة أو آثارها المصنعية أو أي مكوّن غير موثق.
-                  </p>
-                </div>
-
-                {constraintsLoadState === "loading" && <p className="text-sm text-muted">جاري تحميل القيود…</p>}
-                {constraintsLoadState === "error" && <Banner tone="danger">تعذر تحميل قيود الحساسية.</Banner>}
-                {constraintsLoadState === "ready" && !hasVerifiedConstraints && (
-                  <Banner tone="warn">لا توجد قيود حساسية مسجلة؛ الوصفات لن تُفلتر حسب حساسية الأسرة.</Banner>
-                )}
-                {constraints.length > 0 && (
-                  <ul className="flex flex-wrap gap-2.5">
-                    {constraints.map((constraint) => (
-                      <li key={constraint.id} className="inline-flex items-center gap-1.5 rounded-full border border-safe/30 bg-safe-soft px-3.5 py-1.5 text-xs font-bold text-safe">
-                        <ShieldCheckIcon className="h-3.5 w-3.5" />
-                        <span>{constraintLabel(constraint)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {constraints.some((constraint) => constraint.constraint_type === "diet") && (
-                  <Banner tone="warn">قيود النظام الغذائي محفوظة، لكن فلترة الوصفات الحالية تطبق قيود الحساسية فقط.</Banner>
-                )}
-
-                <form onSubmit={addAllergenConstraint} className="space-y-4 border-t pt-4">
-                  <div className="space-y-1.5">
-                    <label htmlFor="allergen-code" className="block text-sm font-bold">إضافة حساسية جديدة للأسرة</label>
-                    <select
-                      id="allergen-code"
-                      className="min-h-12 w-full rounded-xl border bg-white px-4 text-sm font-semibold"
-                      value={selectedAllergen}
-                      onChange={(event) => setSelectedAllergen(event.target.value as AllergenCode)}
-                    >
-                      {ALLERGEN_CODES.map((code) => <option key={code} value={code}>{ALLERGEN_LABELS[code]}</option>)}
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={setupBusy || constraintsLoadState === "loading"}
-                    className="min-h-12 w-full rounded-xl border-2 border-brand font-bold text-brand hover:bg-brand-soft disabled:opacity-50"
-                  >
-                    {setupBusy ? "جاري الحفظ…" : "+ حفظ قيد الحساسية"}
-                  </button>
-                  <p className="text-xs text-muted">إضافة القيود متاحة لمالك الأسرة فقط.</p>
-                </form>
-                {setupFeedback && <Banner tone={setupFeedback.tone}>{setupFeedback.text}</Banner>}
-              </section>
+            {token && householdLoadState === "ready" && household && (
+              <FamilyHubPanel
+                token={token}
+                household={household}
+                memberProfiles={memberProfiles}
+                constraints={constraints}
+                allergenLabels={ALLERGEN_LABELS}
+                allergenCodes={ALLERGEN_CODES}
+                onHouseholdUpdated={(updated) => {
+                  setHousehold(updated);
+                  setHouseholdName(updated.name);
+                }}
+                onMembersChanged={(nextMembers) => setMemberProfiles(nextMembers)}
+                onConstraintsChanged={(nextConstraints) => {
+                  setConstraints(nextConstraints);
+                  setConstraintsLoadState("ready");
+                }}
+              />
             )}
+          </div>
+        )}
+
+        {reactionToast && (
+          <div className="fw-celebrate mx-auto mb-4 max-w-2xl rounded-2xl border border-safe/30 bg-safe-soft px-4 py-3 text-center text-sm font-bold text-safe shadow-xs">
+            {reactionToast}
           </div>
         )}
 
@@ -3503,8 +3997,16 @@ export default function App() {
             householdId={householdId}
             firstName={firstName}
             hasVerifiedConstraints={hasVerifiedConstraints}
+            targetScope={mealTargetScope}
+            targetMemberIds={selectedMealMemberIds}
+            savedRecipeIds={savedRecipeSet}
+            cookedRecipeIds={cookedRecipeSet}
+            onToggleSave={handleToggleSaveRecipe}
+            onMarkCooked={handleMarkRecipeCooked}
+            onToggleDislike={handleToggleDislikeRecipe}
             onAddShoppingNeeds={addShoppingNeeds}
             onOpenShoppingList={() => setTab("shopping")}
+            scopeBar={mealScopeBarNode}
           />
         )}
         {tab === "search" && (
@@ -3512,10 +4014,21 @@ export default function App() {
             token={token}
             householdId={householdId}
             hasVerifiedConstraints={hasVerifiedConstraints}
+            targetScope={mealTargetScope}
+            targetMemberIds={selectedMealMemberIds}
+            savedRecipeIds={savedRecipeSet}
+            dislikedRecipeIds={dislikedRecipeSet}
+            cookedRecipeIds={cookedRecipeSet}
+            cookedThisWeek={reactionState.cookedThisWeek}
+            onToggleSave={handleToggleSaveRecipe}
+            onMarkCooked={handleMarkRecipeCooked}
+            onToggleDislike={handleToggleDislikeRecipe}
+            onUndoDislike={handleUndoDislikeRecipe}
             initialQuery={recipeSeedQuery}
             onConsumeInitialQuery={() => setRecipeSeedQuery(null)}
             onAddShoppingNeeds={addShoppingNeeds}
             onOpenShoppingList={() => setTab("shopping")}
+            scopeBar={mealScopeBarNode}
           />
         )}
         {tab === "shopping" && (
