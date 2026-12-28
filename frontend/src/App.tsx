@@ -2224,10 +2224,15 @@ function BarcodePanel({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<{ id: string; label: string }[]>([]);
-  const [activeCameraId, setActiveCameraId] = useState<string | null>(null);
+  const [preferredCameraId, setPreferredCameraId] = useState<string | null>(null);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const scannerRef = useRef<Html5QrcodeInstance | null>(null);
+  const activeCameraIdRef = useRef<string | null>(null);
+  const scannerTransitionRef = useRef<Promise<void>>(Promise.resolve());
+  const lookupBarcodeRef = useRef<((code: string) => Promise<void>) | null>(null);
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const lookupBarcode = useCallback(async (barcode: string) => {
@@ -2250,6 +2255,21 @@ function BarcodePanel({
       setLookupBusy(false);
     }
   }, []);
+  lookupBarcodeRef.current = lookupBarcode;
+
+  const barcodeVoice = useArabicVoiceInput((transcript) => {
+    const digits = extractBarcodeDigits(transcript);
+    if (digits) {
+      setEan(digits);
+      void lookupBarcode(digits);
+    } else {
+      setEan(transcript.replace(/\s+/g, ""));
+    }
+  }, token);
+
+  const manualNameVoice = useArabicVoiceInput((transcript) => {
+    setManualName(transcript.trim());
+  }, token);
 
   const buildBarcodeFormats = async () => {
     const { Html5QrcodeSupportedFormats } = await import("html5-qrcode");
@@ -2277,11 +2297,13 @@ function BarcodePanel({
     }
 
     let disposed = false;
-    let started = false;
     let scanner: Html5QrcodeInstance | null = null;
-    let startPromise: Promise<void> | null = null;
 
-    const initializeScanner = async () => {
+    const startTask = async () => {
+      // Wait for any previous stop()/clear() transition to settle before starting.
+      await scannerTransitionRef.current;
+      if (disposed) return;
+
       try {
         const [{ Html5Qrcode }, formats] = await Promise.all([
           import("html5-qrcode"),
@@ -2289,12 +2311,12 @@ function BarcodePanel({
         ]);
         if (disposed) return;
 
-        let chosenCameraId = activeCameraId;
-        try {
-          const devices = await Html5Qrcode.getCameras();
-          if (!disposed && devices.length > 0) {
-            setCameras(devices);
-            if (!chosenCameraId || !devices.some((d) => d.id === chosenCameraId)) {
+        let chosenCameraId = preferredCameraId;
+        if (!chosenCameraId) {
+          try {
+            const devices = await Html5Qrcode.getCameras();
+            if (!disposed && devices.length > 0) {
+              setCameras(devices);
               const rearMain =
                 devices.find(
                   (d) =>
@@ -2304,13 +2326,16 @@ function BarcodePanel({
                 devices.find((d) => /back|rear|environment|خلف/i.test(d.label)) ??
                 devices[devices.length - 1];
               chosenCameraId = rearMain.id;
-              setActiveCameraId(chosenCameraId);
             }
+          } catch {
+            // Camera labels may stay hidden until permission is granted; fall back to facingMode.
           }
-        } catch {
-          // Camera labels may stay hidden until permission is granted; fall back to facingMode.
         }
+        activeCameraIdRef.current = chosenCameraId;
         if (disposed) return;
+
+        const container = document.getElementById("barcode-camera");
+        if (!container) return;
 
         const activeScanner = new Html5Qrcode("barcode-camera", {
           formatsToSupport: formats,
@@ -2335,7 +2360,7 @@ function BarcodePanel({
           const scannedBarcode = extractBarcodeDigits(decodedText);
           if (!scannedBarcode) {
             setCameraError(
-              isEn
+              isEnRef.current
                 ? "Scanned code is not a retail product barcode. Try focusing on the product digits."
                 : "لم يكن الرمز المقروء باركودًا صالحًا للمنتج. وجّه الكاميرا إلى خطوط الباركود مرة أخرى.",
             );
@@ -2345,7 +2370,7 @@ function BarcodePanel({
           setCameraError(null);
           setCameraReady(false);
           setCameraOpen(false);
-          void lookupBarcode(scannedBarcode);
+          void lookupBarcodeRef.current?.(scannedBarcode);
         };
 
         const onScanFail = () => {
@@ -2364,70 +2389,68 @@ function BarcodePanel({
               height: { ideal: 720 },
             };
 
-        startPromise = (async () => {
-          try {
-            await activeScanner.start(primarySource, scanConfig, onDecoded, onScanFail);
-          } catch {
-            // Retry with simple constraints for older mobile browsers / webcams
-            await activeScanner.start({ facingMode: "environment" }, scanConfig, onDecoded, onScanFail);
-          }
-          started = true;
+        try {
+          await activeScanner.start(primarySource, scanConfig, onDecoded, onScanFail);
+        } catch {
           if (disposed) return;
-          setCameraReady(true);
+          // Retry with simple constraints for older mobile browsers / webcams
+          await activeScanner.start({ facingMode: "environment" }, scanConfig, onDecoded, onScanFail);
+        }
+        if (disposed) {
+          if (activeScanner.isScanning) {
+            await activeScanner.stop().catch(() => undefined);
+          }
           try {
-            const caps = activeScanner.getRunningTrackCameraCapabilities();
-            setTorchSupported(caps.torchFeature().isSupported());
+            activeScanner.clear();
           } catch {
-            setTorchSupported(false);
+            // ignore cleanup errors
           }
-        })().catch((error: unknown) => {
-          if (!disposed) {
-            const details = error instanceof Error ? error.message : String(error);
-            setCameraError(
-              isEn
-                ? `Could not start camera. Check permissions or use photo scan. ${details}`
-                : `تعذر تشغيل الكاميرا. تحقق من الإذن أو استخدم خيار تصوير الباركود. ${details}`,
-            );
-            setCameraOpen(false);
-          }
-        });
-        await startPromise;
+          return;
+        }
+        setCameraReady(true);
+        try {
+          const caps = activeScanner.getRunningTrackCameraCapabilities();
+          setTorchSupported(caps.torchFeature().isSupported());
+        } catch {
+          setTorchSupported(false);
+        }
       } catch (error) {
         if (!disposed) {
           const details = error instanceof Error ? error.message : String(error);
           setCameraError(
-            isEn
-              ? `Could not load barcode scanner. ${details}`
-              : `تعذر تحميل ماسح الباركود. ${details}`,
+            isEnRef.current
+              ? `Could not start camera. Check permissions or use photo scan. ${details}`
+              : `تعذر تشغيل الكاميرا. تحقق من الإذن أو استخدم خيار تصوير الباركود. ${details}`,
           );
           setCameraOpen(false);
         }
       }
     };
-    void initializeScanner();
+
+    const runPromise = startTask();
+    scannerTransitionRef.current = runPromise;
 
     return () => {
       disposed = true;
       const activeScanner = scanner;
       scannerRef.current = null;
-      if (!activeScanner) return;
-      void (async () => {
-        if (startPromise) await startPromise;
-        if (started) {
-          try {
+      scannerTransitionRef.current = scannerTransitionRef.current.then(async () => {
+        if (!activeScanner) return;
+        try {
+          if (activeScanner.isScanning) {
             await activeScanner.stop();
-          } catch {
-            // The scanner may already have stopped after a successful decode.
           }
+        } catch {
+          // Scanner may already have stopped after a successful decode.
         }
         try {
           activeScanner.clear();
         } catch {
           // Cleanup can run after the camera failed to start.
         }
-      })();
+      });
     };
-  }, [cameraOpen, activeCameraId, isEn, lookupBarcode]);
+  }, [cameraOpen, preferredCameraId]);
 
   const handleToggleTorch = async () => {
     const activeScanner = scannerRef.current;
@@ -2443,12 +2466,13 @@ function BarcodePanel({
 
   const handleSwitchLens = () => {
     if (cameras.length < 2) return;
-    const idx = cameras.findIndex((c) => c.id === activeCameraId);
+    const currentId = preferredCameraId ?? activeCameraIdRef.current;
+    const idx = cameras.findIndex((c) => c.id === currentId);
     const nextCamera = cameras[(idx + 1) % cameras.length];
     setCameraReady(false);
     setTorchOn(false);
     setTorchSupported(false);
-    setActiveCameraId(nextCamera.id);
+    setPreferredCameraId(nextCamera.id);
   };
 
   const handlePhotoScan = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2559,22 +2583,34 @@ function BarcodePanel({
         </div>
         <div id="barcode-file-helper" className="hidden" aria-hidden="true" />
 
-        <form onSubmit={go} className="flex flex-col gap-3 sm:flex-row">
+        <form onSubmit={go} className="fw-search-shell flex items-center gap-1.5 rounded-2xl p-1.5">
           <input
             inputMode="numeric"
             dir="ltr"
-            className="min-h-12 flex-1 rounded-2xl border bg-canvas/50 px-4 font-mono text-base focus:bg-white"
+            className="fw-bare-input min-h-11 min-w-0 flex-1 px-3 font-mono text-base text-ink placeholder:text-muted/80"
             placeholder="6221007032700"
-            value={ean}
+            value={
+              (barcodeVoice.listening || barcodeVoice.transcribing) && barcodeVoice.interimText
+                ? barcodeVoice.interimText
+                : ean
+            }
+            readOnly={barcodeVoice.listening || barcodeVoice.transcribing}
             onChange={(e) => setEan(e.target.value)}
           />
+          <InlineVoiceMicButton
+            listening={barcodeVoice.listening}
+            transcribing={barcodeVoice.transcribing}
+            disabled={lookupBusy}
+            onClick={barcodeVoice.toggleListening}
+          />
           <button
-            disabled={lookupBusy || !ean.trim()}
-            className="min-h-12 rounded-2xl bg-brand px-7 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+            disabled={lookupBusy || barcodeVoice.listening || barcodeVoice.transcribing || !ean.trim()}
+            className="min-h-11 shrink-0 rounded-xl bg-brand px-6 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
           >
-            {lookupBusy ? "جاري الفحص..." : "فحص"}
+            {lookupBusy ? (isEn ? "Checking..." : "جاري الفحص...") : isEn ? "Check" : "فحص"}
           </button>
         </form>
+        {barcodeVoice.voiceError && <Banner tone="danger">{barcodeVoice.voiceError}</Banner>}
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-semibold text-muted">أمثلة:</span>
@@ -2873,12 +2909,26 @@ function BarcodePanel({
                   : `تمت قراءة الباركود ${res.barcode} بنجاح! اكتب اسم المنتج لإضافته مباشرة لمخزونك أو مشترياتك.`)}
             </p>
           </div>
-          <input
-            className="min-h-11 w-full rounded-xl border bg-white px-4 text-sm"
-            placeholder={isEn ? "Product name (e.g. Local white cheese)" : "اسم المنتج (مثال: جبنة بيضاء محلية)"}
-            value={manualName}
-            onChange={(e) => setManualName(e.target.value)}
-          />
+          <div className="fw-search-shell flex items-center gap-1.5 rounded-2xl p-1.5">
+            <input
+              className="fw-bare-input min-h-10 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80"
+              placeholder={isEn ? "Product name (e.g. Local white cheese)" : "اسم المنتج (مثال: جبنة بيضاء محلية)"}
+              value={
+                (manualNameVoice.listening || manualNameVoice.transcribing) && manualNameVoice.interimText
+                  ? manualNameVoice.interimText
+                  : manualName
+              }
+              readOnly={manualNameVoice.listening || manualNameVoice.transcribing}
+              onChange={(e) => setManualName(e.target.value)}
+            />
+            <InlineVoiceMicButton
+              listening={manualNameVoice.listening}
+              transcribing={manualNameVoice.transcribing}
+              disabled={false}
+              onClick={manualNameVoice.toggleListening}
+            />
+          </div>
+          {manualNameVoice.voiceError && <Banner tone="danger">{manualNameVoice.voiceError}</Banner>}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
               type="button"
@@ -3004,6 +3054,9 @@ function InventoryPanel({
   const [query, setQuery] = useState("");
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [selectedIngredient, setSelectedIngredient] = useState<Ingredient | null>(null);
+  const [customDraftName, setCustomDraftName] = useState<string | null>(null);
+  const [customUnit, setCustomUnit] = useState<CanonicalUnit | "kg" | "l">("g");
+  const [hasSearched, setHasSearched] = useState(false);
   const [linkedScan, setLinkedScan] = useState<BarcodeInventoryPrefill | null>(null);
   const [quantity, setQuantity] = useState("");
   const [storageLocation, setStorageLocation] = useState<StorageLocation>("fridge");
@@ -3017,25 +3070,41 @@ function InventoryPanel({
     const cleaned = searchTerm.trim();
     if (!cleaned) {
       setIngredients([]);
+      setHasSearched(false);
       return;
     }
     setBusy("search");
     setError(null);
+    setHasSearched(true);
     try {
-      const results = await api.ingredients(cleaned, 10);
+      const results = await api.ingredients(cleaned, 12);
       setIngredientNames((current) => {
         const next = { ...current };
         for (const item of results) next[item.id] = item.name_ar;
         return next;
       });
       setIngredients(results);
-      if (results.length === 0) setNotice("لم أجد مكونًا مطابقًا. جرّب اسمًا أبسط مثل لبن أو أرز أو دجاج.");
+      if (results.length === 0) {
+        setNotice(
+          isEn
+            ? `No catalog match for "${cleaned}". You can add it directly as a custom pantry item below.`
+            : `لا يوجد تطابق في الكتالوج لـ «${cleaned}» — يمكنك إضافته فورًا كمكوّن مخصص لمخزونك بالأسفل.`,
+        );
+      }
     } catch (requestError) {
       setError(inventoryErrorMessage(requestError));
     } finally {
       setBusy(null);
     }
-  }, []);
+  }, [isEn]);
+
+  const pantryVoice = useArabicVoiceInput((transcript) => {
+    setQuery(transcript);
+    setSelectedIngredient(null);
+    setCustomDraftName(null);
+    setNotice(null);
+    void runIngredientLookup(transcript);
+  }, token);
 
   useEffect(() => {
     if (!barcodePrefill) return;
@@ -3097,49 +3166,97 @@ function InventoryPanel({
     event.preventDefault();
     setNotice(null);
     setSelectedIngredient(null);
+    setCustomDraftName(null);
     await runIngredientLookup(query);
   };
 
   const selectIngredient = (ingredient: Ingredient) => {
     setSelectedIngredient(ingredient);
+    setCustomDraftName(null);
     setIngredientNames((current) => ({ ...current, [ingredient.id]: ingredient.name_ar }));
     setStorageLocation(ingredient.default_storage);
     setIngredients([]);
     setNotice(null);
   };
 
+  const startCustomItem = (name: string) => {
+    const cleaned = name.trim();
+    if (!cleaned) return;
+    setSelectedIngredient(null);
+    setCustomDraftName(cleaned);
+    setCustomUnit("pcs");
+    setIngredients([]);
+    setNotice(null);
+  };
+
   const addBatch = async (event: FormEvent) => {
     event.preventDefault();
-    if (!token || !householdId || !selectedIngredient || !quantity.trim()) return;
+    if (!token || !householdId || (!selectedIngredient && !customDraftName) || !quantity.trim()) return;
     setBusy("add");
     setError(null);
     setNotice(null);
     try {
       const batch = await api.addInventoryBatch(
         householdId,
-        {
-          ingredient_id: selectedIngredient.id,
-          product_id: linkedScan?.product?.id ?? null,
-          quantity: quantity.trim(),
-          unit: selectedIngredient.canonical_unit,
-          storage_location: storageLocation,
-          expires_at: expiresAt || null,
-          verification_status: expiresAt && expiryConfirmed ? "user_confirmed" : "unverified",
-          identity_confidence: linkedScan?.product ? "barcode_matched" : "manual",
-          source: linkedScan?.product ? "barcode" : "manual",
-        },
+        customDraftName
+          ? {
+              custom_item_name: customDraftName.trim(),
+              product_id: linkedScan?.product?.id ?? null,
+              quantity: quantity.trim(),
+              unit: customUnit,
+              storage_location: storageLocation,
+              expires_at: expiresAt || null,
+              verification_status: expiresAt && expiryConfirmed ? "user_confirmed" : "unverified",
+              identity_confidence: linkedScan?.product ? "barcode_matched" : "manual",
+              source: linkedScan?.product ? "barcode" : "manual",
+            }
+          : {
+              ingredient_id: selectedIngredient!.id,
+              product_id: linkedScan?.product?.id ?? null,
+              quantity: quantity.trim(),
+              unit: selectedIngredient!.canonical_unit,
+              storage_location: storageLocation,
+              expires_at: expiresAt || null,
+              verification_status: expiresAt && expiryConfirmed ? "user_confirmed" : "unverified",
+              identity_confidence: linkedScan?.product ? "barcode_matched" : "manual",
+              source: linkedScan?.product ? "barcode" : "manual",
+            },
         token,
       );
       setBatches((current) => [...current, batch]);
       setSelectedIngredient(null);
+      setCustomDraftName(null);
+      setHasSearched(false);
       setLinkedScan(null);
       setQuery("");
       setQuantity("");
       setExpiresAt("");
       setExpiryConfirmed(false);
-      setNotice("✓ تمت إضافة المادة إلى مخزون أسرتك بنجاح.");
+      setNotice(isEn ? "✓ Added item to your household pantry." : "✓ تمت إضافة المادة إلى مخزون أسرتك بنجاح.");
     } catch (requestError) {
       setError(inventoryErrorMessage(requestError));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteBatch = async (batch: InventoryBatch) => {
+    if (!token || !householdId) return;
+    setBusy(`delete-${batch.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteInventoryBatch(householdId, batch.id, token);
+      setBatches((current) => current.filter((item) => item.id !== batch.id));
+      setNotice(isEn ? "✓ Removed batch from pantry." : "✓ تم حذف المادة من مخزونك.");
+    } catch (requestError) {
+      setError(
+        requestError instanceof ApiError && requestError.status === 409
+          ? isEn
+            ? "This batch has consumption logs; deduct its remaining quantity instead."
+            : "هذه المادة لها سجل استهلاك؛ استخدم خصم الكمية بدلًا من الحذف."
+          : inventoryErrorMessage(requestError),
+      );
     } finally {
       setBusy(null);
     }
@@ -3319,23 +3436,47 @@ function InventoryPanel({
           </div>
         )}
 
-        <form onSubmit={searchIngredients} className="flex flex-col gap-3 sm:flex-row">
-          <label htmlFor="ingredient-search" className="sr-only">ابحث عن مكون</label>
+        <form onSubmit={searchIngredients} className="fw-search-shell flex items-center gap-1.5 rounded-2xl p-1.5">
+          <span className="flex h-10 w-9 shrink-0 items-center justify-center text-brand/80" aria-hidden="true">
+            <SearchIcon className="h-4.5 w-4.5" />
+          </span>
+          <label htmlFor="ingredient-search" className="sr-only">
+            {isEn ? "Search ingredient" : "ابحث عن مكون"}
+          </label>
           <input
             id="ingredient-search"
-            className="min-h-12 min-w-0 flex-1 rounded-2xl border bg-canvas/60 px-4 text-base focus:bg-white"
-            placeholder="ابحث عن مكون مثل لبن أو أرز أو دجاج…"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            className="fw-bare-input min-h-10 min-w-0 flex-1 px-1 text-sm text-ink placeholder:text-muted/80 sm:text-base"
+            placeholder={
+              isEn
+                ? "Search or type any item (e.g. milk, chicken, rumi cheese)…"
+                : "ابحث أو اكتب أي صنف (مثال: لبن، وراك، ملوخية، جبنة رومي)…"
+            }
+            value={
+              (pantryVoice.listening || pantryVoice.transcribing) && pantryVoice.interimText
+                ? pantryVoice.interimText
+                : query
+            }
+            readOnly={pantryVoice.listening || pantryVoice.transcribing}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              if (!event.target.value.trim()) setHasSearched(false);
+            }}
+          />
+          <InlineVoiceMicButton
+            listening={pantryVoice.listening}
+            transcribing={pantryVoice.transcribing}
+            disabled={busy !== null}
+            onClick={pantryVoice.toggleListening}
           />
           <button
             type="submit"
-            disabled={busy !== null || !query.trim()}
-            className="min-h-12 rounded-2xl bg-brand px-6 text-sm font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+            disabled={busy !== null || pantryVoice.listening || pantryVoice.transcribing || !query.trim()}
+            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-50"
           >
-            {busy === "search" ? "جاري البحث…" : "بحث عن المكوّن"}
+            {busy === "search" ? (isEn ? "Searching…" : "جاري البحث…") : isEn ? "Search" : "بحث"}
           </button>
         </form>
+        {pantryVoice.voiceError && <Banner tone="danger">{pantryVoice.voiceError}</Banner>}
 
         <div className="flex flex-wrap gap-2">
           {QUICK_PANTRY_SEARCH_CHIPS.map((chip) => (
@@ -3345,6 +3486,7 @@ function InventoryPanel({
               onClick={() => {
                 setQuery(chip);
                 setSelectedIngredient(null);
+                setCustomDraftName(null);
                 void runIngredientLookup(chip);
               }}
               className="rounded-full border bg-white px-3.5 py-1.5 text-xs font-semibold text-ink hover:border-brand hover:bg-brand-soft/60 hover:text-brand"
@@ -3363,25 +3505,65 @@ function InventoryPanel({
                   onClick={() => selectIngredient(ingredient)}
                   className="w-full rounded-2xl border bg-canvas/50 p-3.5 text-right hover:border-brand hover:bg-brand-soft/40"
                 >
-                  <span className="block font-bold text-ink">{ingredient.name_ar}</span>
-                  <span className="text-xs text-muted">{ingredient.name_en} · الوحدة: {UNIT_LABELS[ingredient.canonical_unit]}</span>
+                  <span className="block font-bold text-ink">
+                    {pickLocalized(lang, ingredient.name_ar, ingredient.name_en)}
+                  </span>
+                  <span className="text-xs text-muted">
+                    {ingredient.name_en} · {isEn ? "Unit:" : "الوحدة:"} {getUnitLabel(ingredient.canonical_unit, lang)}
+                  </span>
                 </button>
               </li>
             ))}
           </ul>
         )}
 
-        {selectedIngredient && (
+        {hasSearched && query.trim() && !selectedIngredient && !customDraftName && (
+          <button
+            type="button"
+            onClick={() => startCustomItem(query)}
+            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-brand/50 bg-brand-soft/45 px-4 text-sm font-extrabold text-brand hover:bg-brand-soft"
+          >
+            <span>
+              {isEn
+                ? `+ Add "${query.trim()}" as a custom pantry item`
+                : `+ أضف «${query.trim()}» كمكوّن مخصص لمخزونك`}
+            </span>
+          </button>
+        )}
+
+        {(selectedIngredient || customDraftName) && (
           <form onSubmit={addBatch} className="space-y-4 rounded-2xl border bg-canvas/80 p-5">
-            <div className="flex items-center justify-between">
-              <p className="text-base font-extrabold text-brand">{selectedIngredient.name_ar}</p>
-              <button type="button" onClick={() => setSelectedIngredient(null)} className="text-xs font-bold text-muted underline">
-                تغيير المكوّن
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-base font-extrabold text-brand">
+                  {customDraftName
+                    ? customDraftName
+                    : pickLocalized(lang, selectedIngredient!.name_ar, selectedIngredient!.name_en)}
+                </p>
+                {customDraftName && (
+                  <p className="text-[11px] font-semibold text-muted">
+                    {isEn
+                      ? "Custom item — NOT automatically treated as allergen-free (stays UNKNOWN for safety)."
+                      : "مكوّن مخصص — يُحفظ بمخزونك ولا يُعامل كخالي من الحساسية تلقائيًا."}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIngredient(null);
+                  setCustomDraftName(null);
+                }}
+                className="text-xs font-bold text-muted underline"
+              >
+                {isEn ? "Change item" : "تغيير الصنف"}
               </button>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
-                <label htmlFor="inventory-quantity" className="block text-sm font-bold">الكمية</label>
+                <label htmlFor="inventory-quantity" className="block text-sm font-bold">
+                  {isEn ? "Quantity" : "الكمية"}
+                </label>
                 <input
                   id="inventory-quantity"
                   type="number"
@@ -3394,63 +3576,92 @@ function InventoryPanel({
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="inventory-unit" className="block text-sm font-bold">الوحدة القياسية</label>
-                <input
-                  id="inventory-unit"
-                  readOnly
-                  className="min-h-12 w-full rounded-xl border bg-surface-subtle px-4 text-sm font-semibold text-muted"
-                  value={UNIT_LABELS[selectedIngredient.canonical_unit]}
-                />
+                <label htmlFor="inventory-unit" className="block text-sm font-bold">
+                  {isEn ? "Unit" : "الوحدة"}
+                </label>
+                {customDraftName ? (
+                  <select
+                    id="inventory-unit"
+                    className="min-h-12 w-full rounded-xl border bg-white px-3.5 text-sm font-semibold"
+                    value={customUnit}
+                    onChange={(event) => setCustomUnit(event.target.value as CanonicalUnit | "kg" | "l")}
+                  >
+                    <option value="pcs">{isEn ? "Piece / Pack" : "قطعة / عبوة"}</option>
+                    <option value="g">{isEn ? "Gram (g)" : "جرام"}</option>
+                    <option value="kg">{isEn ? "Kilogram (kg)" : "كيلو جرام"}</option>
+                    <option value="ml">{isEn ? "Milliliter (ml)" : "ملليلتر"}</option>
+                    <option value="l">{isEn ? "Liter (l)" : "لتر"}</option>
+                  </select>
+                ) : (
+                  <input
+                    id="inventory-unit"
+                    readOnly
+                    className="min-h-12 w-full rounded-xl border bg-surface-subtle px-4 text-sm font-semibold text-muted"
+                    value={getUnitLabel(selectedIngredient!.canonical_unit, lang)}
+                  />
+                )}
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="inventory-storage" className="block text-sm font-bold">مكان التخزين</label>
+                <label htmlFor="inventory-storage" className="block text-sm font-bold">
+                  {isEn ? "Storage" : "مكان التخزين"}
+                </label>
                 <select
                   id="inventory-storage"
                   className="min-h-12 w-full rounded-xl border bg-white px-3.5 text-sm font-semibold"
                   value={storageLocation}
                   onChange={(event) => setStorageLocation(event.target.value as StorageLocation)}
                 >
-                  {Object.entries(STORAGE_LABELS).map(([location, label]) => (
+                  {Object.entries(STORAGE_LABELS).map(([location]) => (
                     <option key={location} value={location}>
-                      {label}
+                      {getStorageLabel(location as StorageLocation, lang)}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2 text-xs">
-              {(selectedIngredient.canonical_unit === "pcs"
-                ? [
-                    { label: "4 قطع", val: "4" },
-                    { label: "6 قطع", val: "6" },
-                    { label: "12 قطعة", val: "12" },
-                    { label: "30 قطعة", val: "30" },
-                  ]
-                : selectedIngredient.canonical_unit === "ml"
+            {(() => {
+              const effUnit = customDraftName ? customUnit : selectedIngredient!.canonical_unit;
+              const presets =
+                effUnit === "pcs"
                   ? [
-                      { label: "250 مل", val: "250" },
-                      { label: "500 مل", val: "500" },
-                      { label: "1 لتر (1000 مل)", val: "1000" },
-                      { label: "2 لتر", val: "2000" },
+                      { label: isEn ? "1 pc" : "1 عبوة", val: "1" },
+                      { label: isEn ? "4 pcs" : "4 قطع", val: "4" },
+                      { label: isEn ? "6 pcs" : "6 قطع", val: "6" },
+                      { label: isEn ? "12 pcs" : "12 قطعة", val: "12" },
                     ]
-                  : [
-                      { label: "250 جم", val: "250" },
-                      { label: "500 جم", val: "500" },
-                      { label: "1 كجم (1000 جم)", val: "1000" },
-                      { label: "2 كجم", val: "2000" },
-                    ]
-              ).map((preset) => (
-                <button
-                  key={preset.val}
-                  type="button"
-                  onClick={() => setQuantity(preset.val)}
-                  className="rounded-xl border bg-white px-3 py-1.5 font-bold text-ink hover:border-brand hover:text-brand"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
+                  : effUnit === "kg" || effUnit === "l"
+                    ? [
+                        { label: "0.5", val: "0.5" },
+                        { label: "1", val: "1" },
+                        { label: "2", val: "2" },
+                      ]
+                    : effUnit === "ml"
+                      ? [
+                          { label: isEn ? "250 ml" : "250 مل", val: "250" },
+                          { label: isEn ? "500 ml" : "500 مل", val: "500" },
+                          { label: isEn ? "1000 ml" : "1 لتر (1000 مل)", val: "1000" },
+                        ]
+                      : [
+                          { label: isEn ? "250 g" : "250 جم", val: "250" },
+                          { label: isEn ? "500 g" : "500 جم", val: "500" },
+                          { label: isEn ? "1000 g" : "1 كجم (1000 جم)", val: "1000" },
+                        ];
+              return (
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {presets.map((preset) => (
+                    <button
+                      key={preset.val}
+                      type="button"
+                      onClick={() => setQuantity(preset.val)}
+                      className="rounded-xl border bg-white px-3 py-1.5 font-bold text-ink hover:border-brand hover:text-brand"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
             <div className="space-y-2">
               <label htmlFor="inventory-expiry" className="block text-sm font-bold">تاريخ الصلاحية المطبوع (اختياري)</label>
@@ -3611,16 +3822,24 @@ function InventoryPanel({
                           {
                             name_ar: itemName,
                             quantity: "1",
-                            unit_label: "عبوة",
-                            note: "تعويض للمخزون المنزلي",
+                            unit_label: isEn ? "pack" : "عبوة",
+                            note: isEn ? "Pantry restock" : "تعويض للمخزون المنزلي",
                             source: "pantry",
                           },
                         ]);
-                        setNotice(`أُضيف «${itemName}» إلى قائمة مشترياتك.`);
+                        setNotice(isEn ? `Added "${itemName}" to Shopping List.` : `أُضيف «${itemName}» إلى قائمة مشترياتك.`);
                       }}
                       className="rounded-xl border px-3 py-1.5 text-xs font-bold text-ink hover:border-brand"
                     >
-                      أضف لمشترياتي
+                      {isEn ? "Add to Shopping" : "أضف لمشترياتي"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void deleteBatch(batch)}
+                      className="rounded-xl border border-danger/25 px-3 py-1.5 text-xs font-bold text-danger hover:bg-danger-soft disabled:opacity-50"
+                    >
+                      {busy === `delete-${batch.id}` ? "…" : isEn ? "Delete" : "حذف"}
                     </button>
                   </div>
                 </div>

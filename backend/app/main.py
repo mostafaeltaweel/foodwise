@@ -47,6 +47,10 @@ from app.schemas import (
     InventoryBatchUpdate,
     MealPlanGenerateOut,
     MealPlanGenerateRequest,
+    MealPlanItemAddRequest,
+    MealPlanItemUpdateRequest,
+    MealPlanShoppingItemPriceUpdate,
+    MealPlanUpdateRequest,
     OrderInventorySyncOut,
     OrderOut,
     ProductPriceCreate,
@@ -105,6 +109,7 @@ from app.services.inventory import (
     UnsafeBatchDeductionError,
     add_inventory_batch,
     deduct_inventory_batch,
+    delete_inventory_batch,
     list_household_inventory,
     search_ingredients,
     update_inventory_batch,
@@ -144,7 +149,19 @@ from app.services.store_inventory import (
     reserve_checkout_inventory,
 )
 from app.services.storefront import list_storefront_categories, list_storefront_offers
-from app.services.meal_planner import generate_meal_plan, list_household_meal_plans
+from app.services.meal_planner import (
+    MealPlanNotFoundError,
+    MealPlanUnsafeRecipeError,
+    add_meal_plan_item,
+    delete_household_meal_plan,
+    delete_meal_plan_item,
+    generate_meal_plan,
+    get_household_meal_plan,
+    list_household_meal_plans,
+    update_household_meal_plan,
+    update_meal_plan_item,
+    update_shopping_item_market_price,
+)
 from app.services.voice import (
     VoiceTranscriptionError,
     VoiceValidationError,
@@ -925,6 +942,31 @@ def create_app(
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return update_inventory_batch(conn, household_id, batch_id, payload)
 
+    @app.delete(
+        "/api/v1/households/{household_id}/inventory/{batch_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["inventory"],
+    )
+    def remove_inventory_batch(
+        household_id: UUID,
+        batch_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> None:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                delete_inventory_batch(conn, household_id, batch_id)
+        except InventoryNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
     @app.post(
         "/api/v1/households/{household_id}/inventory/deduct",
         response_model=InventoryDeductionOut,
@@ -1073,6 +1115,150 @@ def create_app(
         except LookupError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
+    @app.get(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def get_single_meal_plan(
+        household_id: UUID,
+        plan_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return get_household_meal_plan(conn, household_id, plan_id, user.id)
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.patch(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def patch_meal_plan(
+        household_id: UUID,
+        plan_id: UUID,
+        payload: MealPlanUpdateRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return update_household_meal_plan(conn, household_id, plan_id, user.id, payload)
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.delete(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["meal_plans"],
+    )
+    def remove_meal_plan(
+        household_id: UUID,
+        plan_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> None:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                delete_household_meal_plan(conn, household_id, plan_id)
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.post(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}/items",
+        response_model=MealPlanGenerateOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["meal_plans"],
+    )
+    def post_meal_plan_item(
+        household_id: UUID,
+        plan_id: UUID,
+        payload: MealPlanItemAddRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                constraints = _load_verified_household_constraints(conn, household_id)
+                return add_meal_plan_item(
+                    conn, household_id, plan_id, user.id, payload, constraints
+                )
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except MealPlanUnsafeRecipeError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @app.patch(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}/items/{item_id}",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def patch_meal_plan_item(
+        household_id: UUID,
+        plan_id: UUID,
+        item_id: UUID,
+        payload: MealPlanItemUpdateRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                constraints = _load_verified_household_constraints(conn, household_id)
+                return update_meal_plan_item(
+                    conn, household_id, plan_id, item_id, user.id, payload, constraints
+                )
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except MealPlanUnsafeRecipeError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @app.delete(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}/items/{item_id}",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def remove_meal_plan_item(
+        household_id: UUID,
+        plan_id: UUID,
+        item_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return delete_meal_plan_item(conn, household_id, plan_id, item_id, user.id)
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.patch(
+        "/api/v1/households/{household_id}/meal-plans/{plan_id}/shopping-items/{shopping_item_id}",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def patch_meal_plan_shopping_item_price(
+        household_id: UUID,
+        plan_id: UUID,
+        shopping_item_id: UUID,
+        payload: MealPlanShoppingItemPriceUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return update_shopping_item_market_price(
+                    conn, household_id, plan_id, shopping_item_id, user.id, payload
+                )
+        except MealPlanNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
 

@@ -244,3 +244,111 @@ def test_meal_plan_route_requires_auth_401() -> None:
         json={"days": 3, "meals_per_day": 2},
     )
     assert res.status_code == 401
+
+
+def test_manual_market_price_line_decimal_math() -> None:
+    from app.services.meal_planner import compute_manual_market_price_line
+
+    # Missing 500 g chicken thighs; user buys 1 pack (1000 g) @ 180.00 EGP
+    l_pack, l_cons, eff_size, status = compute_manual_market_price_line(
+        missing_canonical_qty=Decimal("500.000"),
+        packs_to_buy=1,
+        unit_pack_price_egp=Decimal("180.00"),
+        pack_size_value=Decimal("1000.000"),
+    )
+    assert l_pack == Decimal("180.00")
+    assert l_cons == Decimal("90.00")
+    assert eff_size == Decimal("1000.000")
+    assert status == "user_market"
+
+    # Zero packs + zero price resets to unpriced
+    l_pack0, l_cons0, _, status0 = compute_manual_market_price_line(
+        missing_canonical_qty=Decimal("300.000"),
+        packs_to_buy=0,
+        unit_pack_price_egp=Decimal("0.00"),
+        pack_size_value=None,
+    )
+    assert l_pack0 == Decimal("0.00")
+    assert l_cons0 == Decimal("0.00")
+    assert status0 == "unpriced"
+
+    # Consumption never exceeds total pack cost even when missing > pack_size * packs
+    l_pack_cap, l_cons_cap, _, _ = compute_manual_market_price_line(
+        missing_canonical_qty=Decimal("1200.000"),
+        packs_to_buy=1,
+        unit_pack_price_egp=Decimal("60.00"),
+        pack_size_value=Decimal("500.000"),
+    )
+    assert l_pack_cap == Decimal("60.00")
+    assert l_cons_cap == Decimal("60.00")
+
+
+def test_allergen_guard_blocks_unsafe_recipe_swap() -> None:
+    from datetime import datetime, timezone
+    from app.schemas import DietaryConstraintOut
+    from app.services.meal_planner import (
+        MealPlanUnsafeRecipeError,
+        _assert_recipe_safe_for_household,
+    )
+
+    conn = MagicMock()
+    recipe_id = uuid4()
+    hh_id = uuid4()
+    conn.execute.return_value.fetchone.return_value = {
+        "id": recipe_id,
+        "slug": "peanut_satay",
+        "title_ar": "ساتيه فول سوداني",
+        "title_en": "Peanut Satay",
+        "source_url": "https://example.com/r",
+        "servings": 2,
+    }
+    conn.execute.return_value.fetchall.return_value = [
+        {"code": "peanuts", "state": "BLOCKED_CONTAINS"}
+    ]
+    constraint = DietaryConstraintOut(
+        id=uuid4(),
+        household_id=hh_id,
+        constraint_type="allergen",
+        allergen_code="peanuts",
+        severity="strict",
+        created_by=uuid4(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+
+    with pytest.raises(MealPlanUnsafeRecipeError, match="peanuts:BLOCKED_CONTAINS"):
+        _assert_recipe_safe_for_household(
+            conn,
+            recipe_id=recipe_id,
+            household_id=hh_id,
+            constraints=[constraint],
+        )
+
+
+def test_new_meal_plan_customization_routes_require_auth_401() -> None:
+    app = create_app(manage_pool=False)
+    app.dependency_overrides[get_settings] = _fake_settings
+    app.dependency_overrides[get_db_pool] = lambda: MagicMock()
+    client = TestClient(app)
+
+    hh = uuid4()
+    plan = uuid4()
+    item = uuid4()
+    sitem = uuid4()
+
+    assert client.get(f"/api/v1/households/{hh}/meal-plans/{plan}").status_code == 401
+    assert client.patch(f"/api/v1/households/{hh}/meal-plans/{plan}", json={"title": "X"}).status_code == 401
+    assert client.delete(f"/api/v1/households/{hh}/meal-plans/{plan}").status_code == 401
+    assert client.post(
+        f"/api/v1/households/{hh}/meal-plans/{plan}/items",
+        json={"recipe_id": str(uuid4()), "planned_date": "2026-12-28", "meal_type": "lunch", "servings": 2},
+    ).status_code == 401
+    assert client.patch(
+        f"/api/v1/households/{hh}/meal-plans/{plan}/items/{item}",
+        json={"is_cooked": True},
+    ).status_code == 401
+    assert client.delete(f"/api/v1/households/{hh}/meal-plans/{plan}/items/{item}").status_code == 401
+    assert client.patch(
+        f"/api/v1/households/{hh}/meal-plans/{plan}/shopping-items/{sitem}",
+        json={"packs_to_buy": 1, "unit_pack_price_egp": "50.00"},
+    ).status_code == 401

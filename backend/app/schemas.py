@@ -378,9 +378,15 @@ class DietaryConstraintOut(_ReadModel):
 
 
 class InventoryBatchCreate(_StrictInput):
-    """Create a home pantry batch (NO stored expiry_state; derived dynamically)."""
+    """Create a home pantry batch (NO stored expiry_state; derived dynamically).
 
-    ingredient_id: UUID
+    Accepts EITHER a canonical catalog `ingredient_id` OR a free-form
+    `custom_item_name` (mapped to an inactive fail-closed sentinel with zero
+    fabricated allergen `free_of` claims).
+    """
+
+    ingredient_id: UUID | None = None
+    custom_item_name: str | None = Field(default=None, min_length=1, max_length=120)
     product_id: UUID | None = None
     quantity: Decimal = Field(gt=0, max_digits=10, decimal_places=3)
     unit: str = Field(min_length=1, max_length=32)
@@ -399,6 +405,14 @@ class InventoryBatchCreate(_StrictInput):
         if not cleaned:
             raise ValueError("unit cannot be empty")
         return cleaned
+
+    @model_validator(mode="after")
+    def enforce_ingredient_or_custom_xor(self) -> "InventoryBatchCreate":
+        has_ing = self.ingredient_id is not None
+        has_custom = bool(self.custom_item_name and self.custom_item_name.strip())
+        if has_ing == has_custom:
+            raise ValueError("Provide either ingredient_id or custom_item_name, not both or neither")
+        return self
 
 
 class InventoryBatchUpdate(_StrictInput):
@@ -430,6 +444,7 @@ class InventoryBatchOut(_ReadModel):
     id: UUID
     household_id: UUID
     ingredient_id: UUID
+    custom_item_name: str | None = None
     ingredient_name_ar: str | None = None
     ingredient_name_en: str | None = None
     product_id: UUID | None = None
@@ -899,7 +914,8 @@ class OrderInventorySyncOut(_ReadModel):
 # Context 2 — Lean LangGraph Meal Planner & Pack-Level Cost Engine
 # ---------------------------------------------------------------------------
 MealPlanMealType = Literal["breakfast", "lunch", "dinner", "snack"]
-PricingStatus = Literal["store_offer", "catalog_price", "unpriced"]
+PricingStatus = Literal["store_offer", "catalog_price", "user_market", "unpriced"]
+MealPlanStatus = Literal["draft", "active", "completed", "archived"]
 
 
 class MealPlanGenerateRequest(_StrictInput):
@@ -920,7 +936,50 @@ class MealPlanGenerateRequest(_StrictInput):
     save_plan: bool = True
 
 
+class MealPlanUpdateRequest(_StrictInput):
+    """Rename, change budget, or update status on a saved meal plan."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    budget_egp: Decimal | None = Field(
+        default=None, ge=Decimal("0"), max_digits=12, decimal_places=2
+    )
+    status: MealPlanStatus | None = None
+
+
+class MealPlanItemAddRequest(_StrictInput):
+    """Add a safe catalog recipe to an existing meal plan."""
+
+    recipe_id: UUID
+    planned_date: date
+    meal_type: MealPlanMealType
+    servings: int = Field(default=2, ge=1, le=20)
+
+
+class MealPlanItemUpdateRequest(_StrictInput):
+    """Swap recipe, reschedule, change servings, or toggle cooked state."""
+
+    recipe_id: UUID | None = None
+    planned_date: date | None = None
+    meal_type: MealPlanMealType | None = None
+    servings: int | None = Field(default=None, ge=1, le=20)
+    is_cooked: bool | None = None
+
+
+class MealPlanShoppingItemPriceUpdate(_StrictInput):
+    """User-entered real-market pack count and pack price (pure Decimal math)."""
+
+    packs_to_buy: int = Field(ge=0, le=999)
+    unit_pack_price_egp: Decimal = Field(
+        ge=Decimal("0"), max_digits=12, decimal_places=2
+    )
+    pack_size_value: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=10, decimal_places=3
+    )
+    save_to_household_prices: bool = True
+
+
 class MealPlanItemOut(_ReadModel):
+    id: UUID | None = None
     recipe_id: UUID
     slug: str
     title_ar: str
@@ -930,6 +989,7 @@ class MealPlanItemOut(_ReadModel):
     planned_date: date
     meal_type: MealPlanMealType
     servings: int
+    is_cooked: bool = False
     source_url: str
     matched_pantry_slugs: list[str] = Field(default_factory=list)
     near_expiry_matched_slugs: list[str] = Field(default_factory=list)
@@ -940,6 +1000,7 @@ class MealPlanItemOut(_ReadModel):
 
 
 class MealPlanShoppingItemOut(_ReadModel):
+    id: UUID | None = None
     ingredient_id: UUID
     slug: str
     name_ar: str
@@ -959,6 +1020,7 @@ class MealPlanShoppingItemOut(_ReadModel):
     unit_pack_price_egp: Decimal = Decimal("0.00")
     line_pack_cost_egp: Decimal = Decimal("0.00")
     line_consumption_cost_egp: Decimal = Decimal("0.00")
+    is_checked: bool = False
 
 
 class UseItFirstItemOut(_ReadModel):

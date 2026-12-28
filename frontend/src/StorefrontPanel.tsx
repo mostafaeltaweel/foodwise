@@ -13,12 +13,14 @@ import { COPY, pickLocalized, type Lang } from "./lib/i18n";
 import {
   CheckCircleIcon,
   CloseIcon,
+  InlineVoiceMicButton,
   PlusIcon,
   SearchIcon,
   ShoppingBagIcon,
   StoreIcon,
   TrashIcon,
 } from "./components/Icons";
+import { useArabicVoiceInput } from "./lib/voiceAndShoppingNlp";
 
 export type StorefrontView = "catalog" | "orders";
 
@@ -364,6 +366,13 @@ export function StorefrontPanel({
     void loadOffers(selectedStoreId, query.trim(), activeCategory);
   };
 
+  const storeVoice = useArabicVoiceInput((transcript) => {
+    setQuery(transcript);
+    if (!selectedStoreId) return;
+    setView("catalog");
+    void loadOffers(selectedStoreId, transcript.trim(), activeCategory);
+  }, token);
+
   return (
     <div className="fw-enter mx-auto w-full max-w-6xl space-y-6">
       {/* Header, Top Segmented Switcher (Products | My Orders) & Search */}
@@ -444,17 +453,33 @@ export function StorefrontPanel({
               <input
                 className="fw-bare-input min-h-10 min-w-0 flex-1 px-1 text-sm text-ink placeholder:text-muted/80 sm:text-base"
                 placeholder={t.storeSearchPlaceholder}
-                value={query}
+                value={
+                  (storeVoice.listening || storeVoice.transcribing) && storeVoice.interimText
+                    ? storeVoice.interimText
+                    : query
+                }
+                readOnly={storeVoice.listening || storeVoice.transcribing}
                 onChange={(e) => setQuery(e.target.value)}
+              />
+              <InlineVoiceMicButton
+                listening={storeVoice.listening}
+                transcribing={storeVoice.transcribing}
+                disabled={loadingOffers}
+                onClick={storeVoice.toggleListening}
               />
               <button
                 type="submit"
-                disabled={loadingOffers}
+                disabled={loadingOffers || storeVoice.listening || storeVoice.transcribing}
                 className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
               >
                 {loadingOffers ? t.searching : t.search}
               </button>
             </form>
+            {storeVoice.voiceError && (
+              <div className="rounded-2xl border border-danger/25 bg-danger-soft px-4 py-2.5 text-xs font-semibold text-danger">
+                {storeVoice.voiceError}
+              </div>
+            )}
 
             {categories.length > 0 && (
               <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap">

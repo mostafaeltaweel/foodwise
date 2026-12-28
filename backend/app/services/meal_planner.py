@@ -32,25 +32,33 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
-from app.schemas import (
-    AllergenCode,
-    DietaryConstraintOut,
-    MealPlanGenerateOut,
-    MealPlanGenerateRequest,
-    MealPlanItemOut,
-    MealPlanMealType,
-    MealPlanShoppingItemOut,
-    SavedMealPlanSummaryOut,
-    UseItFirstItemOut,
-)
+from app.services.allergens import extract_active_allergen_codes
 from app.services.copilot import DEFAULT_FALLBACK_MODELS
 from app.services.households import TargetScope, list_member_profiles
 from app.services.rag import (
     EmbeddingServiceError,
     HybridRetrievalResult,
+    RecipeCitation,
+    RecipeIngredientLine,
     RetrievedRecipe,
+    classify_display_note_status,
     embed_query_text,
     retrieve_hybrid_recipes,
+)
+from app.schemas import (
+    AllergenCode,
+    DietaryConstraintOut,
+    MealPlanGenerateOut,
+    MealPlanGenerateRequest,
+    MealPlanItemAddRequest,
+    MealPlanItemOut,
+    MealPlanItemUpdateRequest,
+    MealPlanMealType,
+    MealPlanShoppingItemOut,
+    MealPlanShoppingItemPriceUpdate,
+    MealPlanUpdateRequest,
+    SavedMealPlanSummaryOut,
+    UseItFirstItemOut,
 )
 
 _CAIRO_TZ = ZoneInfo("Africa/Cairo")
@@ -67,18 +75,26 @@ _MEAL_CYCLE: dict[int, tuple[MealPlanMealType, ...]] = {
 
 @dataclass(frozen=True)
 class PricedCandidate:
-    """Cheapest active store offer or latest verified catalog price for an ingredient."""
+    """Cheapest active store offer, household market price, or verified catalog price."""
 
     ingredient_id: UUID
-    product_id: UUID
-    product_name_ar: str
+    product_id: UUID | None
+    product_name_ar: str | None
     product_name_en: str | None
     store_offer_id: UUID | None
     store_id: UUID | None
     pack_size_value: Decimal
     pack_size_unit: str
     unit_pack_price_egp: Decimal
-    pricing_status: Literal["store_offer", "catalog_price"]
+    pricing_status: Literal["store_offer", "catalog_price", "user_market"]
+
+
+class MealPlanUnsafeRecipeError(ValueError):
+    """Raised when adding or swapping a recipe blocked by household allergen rules."""
+
+
+class MealPlanNotFoundError(LookupError):
+    """Raised when a meal plan, meal item, or shopping item is missing or hidden by RLS."""
 
 
 @dataclass(frozen=True)
@@ -658,6 +674,7 @@ def _load_pantry_snapshots(
         FROM public.v_user_inventory_status inv
         JOIN public.ingredients i ON i.id = inv.ingredient_id
         WHERE inv.household_id = %s
+          AND i.is_active = true
           AND inv.derived_expiry_status = 'valid'
           AND inv.canonical_qty > 0
         GROUP BY inv.ingredient_id, i.slug, i.name_ar, i.name_en, inv.canonical_unit
@@ -684,8 +701,13 @@ def _load_pantry_snapshots(
 def _load_ingredient_prices(
     conn: Any,
     ingredient_ids: Sequence[UUID],
+    household_id: UUID | None = None,
 ) -> dict[tuple[UUID, str], PricedCandidate]:
-    """Load cheapest active store offer (NO cost_price_egp) or latest verified catalog price."""
+    """Load household market prices, cheapest active store offer, or verified catalog price.
+
+    Priority: `user_market` (household price book, keeping store_offer link when present)
+    > cheapest active `store_offer` > latest verified `catalog_price`.
+    """
     if not ingredient_ids:
         return {}
     ids = list(set(ingredient_ids))
@@ -776,6 +798,34 @@ def _load_ingredient_prices(
             pricing_status="catalog_price",
         )
 
+    # Highest priority: household's own real-market price book
+    if household_id is not None:
+        hh_rows = conn.execute(
+            """
+            SELECT ingredient_id, canonical_unit, pack_size_value, unit_pack_price_egp
+            FROM public.household_ingredient_prices
+            WHERE household_id = %s
+              AND ingredient_id = ANY(%s)
+              AND unit_pack_price_egp > 0
+            """,
+            (household_id, ids),
+        ).fetchall()
+        for row in hh_rows:
+            key = (row["ingredient_id"], row["canonical_unit"])
+            existing = best.get(key)
+            best[key] = PricedCandidate(
+                ingredient_id=row["ingredient_id"],
+                product_id=existing.product_id if existing else None,
+                product_name_ar=existing.product_name_ar if existing else None,
+                product_name_en=existing.product_name_en if existing else None,
+                store_offer_id=existing.store_offer_id if existing else None,
+                store_id=existing.store_id if existing else None,
+                pack_size_value=Decimal(str(row["pack_size_value"])).quantize(_QTY_QUANT),
+                pack_size_unit=row["canonical_unit"],
+                unit_pack_price_egp=Decimal(str(row["unit_pack_price_egp"])).quantize(_MONEY_QUANT),
+                pricing_status="user_market",
+            )
+
     return best
 
 
@@ -785,9 +835,7 @@ def _persist_plan_and_shopping_list(
     actor_user_id: UUID,
     household_id: UUID,
     final_state: dict[str, Any],
-) -> tuple[UUID, UUID]:
-    # Always store target_scope='whole_household' on DB row so trigger checks on auth user_ids
-    # stay clean when filtering was done for non-login household_member_profiles.
+) -> tuple[UUID, UUID, list[UUID], list[UUID]]:
     plan_row = conn.execute(
         """
         INSERT INTO public.meal_plans (
@@ -812,14 +860,16 @@ def _persist_plan_and_shopping_list(
     ).fetchone()
     plan_id: UUID = plan_row["id"]
 
+    item_ids: list[UUID] = []
     for item in final_state["scheduled_items"]:
-        conn.execute(
+        ins = conn.execute(
             """
             INSERT INTO public.meal_plan_items (
                 meal_plan_id, recipe_id, planned_date, meal_type,
                 servings, is_cooked, explanation_ar, source_urls
             )
             VALUES (%s, %s, %s, %s, %s, false, %s, %s)
+            RETURNING id
             """,
             (
                 plan_id,
@@ -830,7 +880,8 @@ def _persist_plan_and_shopping_list(
                 item.explanation_ar,
                 [item.source_url] if item.source_url else [],
             ),
-        )
+        ).fetchone()
+        item_ids.append(ins["id"])
 
     sl_row = conn.execute(
         """
@@ -853,17 +904,20 @@ def _persist_plan_and_shopping_list(
     ).fetchone()
     shopping_list_id: UUID = sl_row["id"]
 
+    shopping_item_ids: list[UUID] = []
     for s_item in final_state["shopping_items"]:
-        conn.execute(
+        s_ins = conn.execute(
             """
             INSERT INTO public.shopping_list_items (
                 shopping_list_id, ingredient_id,
                 required_canonical_qty, available_home_qty, canonical_unit,
                 selected_product_id, selected_store_offer_id,
                 packs_to_buy, unit_pack_price_egp,
-                line_pack_cost_egp, line_consumption_cost_egp, is_checked
+                line_pack_cost_egp, line_consumption_cost_egp,
+                pricing_source, pack_size_value, is_checked
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false)
+            RETURNING id
             """,
             (
                 shopping_list_id,
@@ -877,10 +931,13 @@ def _persist_plan_and_shopping_list(
                 s_item.unit_pack_price_egp,
                 s_item.line_pack_cost_egp,
                 s_item.line_consumption_cost_egp,
+                s_item.pricing_status,
+                s_item.pack_size_value,
             ),
-        )
+        ).fetchone()
+        shopping_item_ids.append(s_ins["id"])
 
-    return plan_id, shopping_list_id
+    return plan_id, shopping_list_id, item_ids, shopping_item_ids
 
 
 def generate_meal_plan(
@@ -951,7 +1008,7 @@ def generate_meal_plan(
             for line in recipe.ingredients
             if not line.is_optional
         ]
-        prices_by_key = _load_ingredient_prices(conn, candidate_ing_ids)
+        prices_by_key = _load_ingredient_prices(conn, candidate_ing_ids, household_id=household_id)
 
     # Step C: Execute Lean LangGraph OUTSIDE DB transaction
     final_state = run_meal_planner_workflow(
@@ -968,14 +1025,26 @@ def generate_meal_plan(
     # Step D: Short RLS transaction #2 — persist plan + linked shopping list if requested
     plan_id: UUID | None = None
     shopping_list_id: UUID | None = None
-    if request.save_plan and final_state.get("scheduled_items"):
+    out_items = list(final_state.get("scheduled_items", []))
+    out_shopping_items = list(final_state.get("shopping_items", []))
+    if request.save_plan and out_items:
         with rls_tx_fn(user_id=actor_user_id, role="authenticated", pool=pool) as conn:
-            plan_id, shopping_list_id = _persist_plan_and_shopping_list(
-                conn,
-                actor_user_id=actor_user_id,
-                household_id=household_id,
-                final_state=final_state,
+            plan_id, shopping_list_id, item_ids, shopping_item_ids = (
+                _persist_plan_and_shopping_list(
+                    conn,
+                    actor_user_id=actor_user_id,
+                    household_id=household_id,
+                    final_state=final_state,
+                )
             )
+        out_items = [
+            item.model_copy(update={"id": iid})
+            for item, iid in zip(out_items, item_ids, strict=False)
+        ]
+        out_shopping_items = [
+            s_item.model_copy(update={"id": sid})
+            for s_item, sid in zip(out_shopping_items, shopping_item_ids, strict=False)
+        ]
 
     return MealPlanGenerateOut(
         plan_id=plan_id,
@@ -995,14 +1064,881 @@ def generate_meal_plan(
         model_used=final_state.get("model_used"),
         summary_ar=final_state["summary_ar"],
         summary_en=final_state["summary_en"],
-        items=final_state.get("scheduled_items", []),
-        shopping_items=final_state.get("shopping_items", []),
+        items=out_items,
+        shopping_items=out_shopping_items,
         use_it_first_items=final_state.get("use_it_first_items", []),
         unverified_ingredients=final_state.get("unverified_ingredients", []),
         unpriced_ingredients=final_state.get("unpriced_ingredients", []),
         safety_notices_ar=list(retrieval.safety_notices_ar),
         excluded_counts_by_state=dict(retrieval.excluded_counts_by_state),
         active_allergens=list(retrieval.active_allergens),
+    )
+
+
+def compute_manual_market_price_line(
+    *,
+    missing_canonical_qty: Decimal,
+    packs_to_buy: int,
+    unit_pack_price_egp: Decimal,
+    pack_size_value: Decimal | None,
+) -> tuple[Decimal, Decimal, Decimal, Literal["user_market", "unpriced"]]:
+    """Pure `Decimal` calculation for user-edited market packs & pack price.
+
+    Returns `(line_pack_cost_egp, line_consumption_cost_egp, effective_pack_size, pricing_status)`.
+    """
+    if isinstance(unit_pack_price_egp, bool) or not isinstance(unit_pack_price_egp, Decimal):
+        raise TypeError("unit_pack_price_egp must be Decimal")
+    if isinstance(missing_canonical_qty, bool) or not isinstance(missing_canonical_qty, Decimal):
+        raise TypeError("missing_canonical_qty must be Decimal")
+    if packs_to_buy < 0:
+        raise ValueError("packs_to_buy must be >= 0")
+
+    unit_price = unit_pack_price_egp.quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    line_pack_cost = (unit_price * packs_to_buy).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    effective_pack_size = (
+        pack_size_value.quantize(_QTY_QUANT, rounding=ROUND_HALF_UP)
+        if pack_size_value is not None and pack_size_value > Decimal("0")
+        else max(missing_canonical_qty, Decimal("1.000")).quantize(_QTY_QUANT, rounding=ROUND_HALF_UP)
+    )
+
+    if packs_to_buy == 0 and unit_price == _ZERO:
+        return _ZERO, _ZERO, effective_pack_size, "unpriced"
+    if packs_to_buy == 0 or unit_price == _ZERO:
+        return line_pack_cost, _ZERO, effective_pack_size, "user_market"
+
+    raw_consumption = (unit_price * missing_canonical_qty / effective_pack_size).quantize(
+        _MONEY_QUANT, rounding=ROUND_HALF_UP
+    )
+    line_consumption_cost = min(line_pack_cost, raw_consumption)
+    return line_pack_cost, line_consumption_cost, effective_pack_size, "user_market"
+
+
+def _assert_recipe_safe_for_household(
+    conn: Any,
+    *,
+    recipe_id: UUID,
+    household_id: UUID,
+    constraints: Sequence[DietaryConstraintOut],
+) -> dict[str, Any]:
+    """Fail-closed SQL check ensuring added/swapped recipes pass household allergens."""
+    recipe_row = conn.execute(
+        """
+        SELECT id, slug, title_ar, title_en, source_url, servings
+        FROM public.recipes
+        WHERE id = %s
+        LIMIT 1
+        """,
+        (recipe_id,),
+    ).fetchone()
+    if recipe_row is None:
+        raise MealPlanNotFoundError(f"Recipe not found: {recipe_id}")
+
+    active_allergens = extract_active_allergen_codes(constraints)
+    if active_allergens:
+        state_rows = conn.execute(
+            """
+            SELECT code, public.fn_evaluate_recipe_allergen(%s, code) AS state
+            FROM unnest(%s::text[]) AS code
+            """,
+            (recipe_id, list(active_allergens)),
+        ).fetchall()
+        blocked = [
+            f"{row['code']}:{row['state']}"
+            for row in state_rows
+            if row["state"] != "SAFE_VERIFIED"
+        ]
+        if blocked:
+            raise MealPlanUnsafeRecipeError(
+                f"الوصفة غير متوافقة مع قيود الحساسية للأسرة ({', '.join(blocked)})."
+            )
+    return recipe_row
+
+
+def _ensure_shopping_list(
+    conn: Any,
+    *,
+    plan_row: dict[str, Any],
+    actor_user_id: UUID,
+) -> UUID:
+    sl_row = conn.execute(
+        """
+        SELECT id FROM public.shopping_lists
+        WHERE meal_plan_id = %s AND household_id = %s
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (plan_row["id"], plan_row["household_id"]),
+    ).fetchone()
+    if sl_row is not None:
+        return sl_row["id"]
+    inserted = conn.execute(
+        """
+        INSERT INTO public.shopping_lists (
+            household_id, meal_plan_id, title, budget_egp,
+            total_pack_cost_egp, budget_exceeded, status, created_by
+        )
+        VALUES (%s, %s, %s, %s, 0, false, 'open', %s)
+        RETURNING id
+        """,
+        (
+            plan_row["household_id"],
+            plan_row["id"],
+            f"مشتريات {plan_row['title']}",
+            plan_row.get("budget_egp"),
+            actor_user_id,
+        ),
+    ).fetchone()
+    return inserted["id"]
+
+
+def _load_recipes_for_cost_recompute(
+    conn: Any,
+    recipe_ids: Sequence[UUID],
+) -> dict[UUID, RetrievedRecipe]:
+    """Load minimal recipe + ingredient lines needed for pure `Decimal` shopping aggregation."""
+    if not recipe_ids:
+        return {}
+    unique_ids = list(set(recipe_ids))
+    r_rows = conn.execute(
+        """
+        SELECT id, slug, title_ar, title_en, cuisine, servings, source_url
+        FROM public.recipes
+        WHERE id = ANY(%s)
+        """,
+        (unique_ids,),
+    ).fetchall()
+    ing_rows = conn.execute(
+        """
+        SELECT
+            ri.recipe_id, ri.ingredient_id, i.slug, i.name_ar, i.name_en,
+            ri.quantity, ri.unit, ri.canonical_qty, ri.canonical_unit,
+            ri.is_optional, ri.display_note
+        FROM public.recipe_ingredients ri
+        JOIN public.ingredients i ON i.id = ri.ingredient_id
+        WHERE ri.recipe_id = ANY(%s)
+        ORDER BY ri.recipe_id, i.slug
+        """,
+        (unique_ids,),
+    ).fetchall()
+
+    lines_by_recipe: dict[UUID, list[RecipeIngredientLine]] = {}
+    for row in ing_rows:
+        note = row.get("display_note")
+        m_status = classify_display_note_status(note)
+        lines_by_recipe.setdefault(row["recipe_id"], []).append(
+            RecipeIngredientLine(
+                ingredient_id=row["ingredient_id"],
+                slug=row["slug"],
+                name_ar=row["name_ar"],
+                name_en=row["name_en"],
+                quantity=Decimal(str(row["quantity"])),
+                unit=row["unit"],
+                canonical_qty=Decimal(str(row["canonical_qty"])),
+                canonical_unit=row["canonical_unit"],
+                is_optional=bool(row["is_optional"]),
+                display_note=note,
+                measure_status=m_status,
+            )
+        )
+
+    from app.services.rag import RecipeCitation
+
+    out: dict[UUID, RetrievedRecipe] = {}
+    for r in r_rows:
+        out[r["id"]] = RetrievedRecipe(
+            recipe_id=r["id"],
+            slug=r["slug"],
+            title_ar=r["title_ar"],
+            title_en=r["title_en"],
+            cuisine=r.get("cuisine"),
+            servings=int(r["servings"]),
+            prep_time_min=None,
+            cook_time_min=None,
+            instructions_ar=None,
+            instructions_en=None,
+            image_url=None,
+            tags=(),
+            citation=RecipeCitation(
+                recipe_id=r["id"],
+                slug=r["slug"],
+                title_ar=r["title_ar"],
+                title_en=r["title_en"],
+                source="catalog",
+                source_url=r.get("source_url") or "",
+                data_source_id=None,
+                license_status="attributed",
+                is_verified=True,
+            ),
+            rrf_score=Decimal("0.000000"),
+            vector_rank=None,
+            fts_rank=None,
+            cosine_distance=None,
+            ingredients=tuple(lines_by_recipe.get(r["id"], ())),
+            matched_pantry_slugs=(),
+            near_expiry_matched_slugs=(),
+            missing_ingredient_slugs=(),
+            pantry_coverage_ratio=Decimal("0.0000"),
+            has_unverified_units=any(
+                line.measure_status == "unverified"
+                for line in lines_by_recipe.get(r["id"], ())
+                if not line.is_optional
+            ),
+        )
+    return out
+
+
+def _recalculate_and_load_plan(
+    conn: Any,
+    *,
+    household_id: UUID,
+    plan_id: UUID,
+    actor_user_id: UUID,
+    recompute_shopping: bool = False,
+) -> MealPlanGenerateOut:
+    """Load full editable meal plan, optionally rebuilding shopping items in pure `Decimal`."""
+    plan_row = conn.execute(
+        """
+        SELECT
+            id, household_id, title, start_date, end_date, household_size,
+            budget_egp, estimated_pack_cost_egp, estimated_consumption_cost_egp, status
+        FROM public.meal_plans
+        WHERE id = %s AND household_id = %s
+        LIMIT 1
+        """,
+        (plan_id, household_id),
+    ).fetchone()
+    if plan_row is None:
+        raise MealPlanNotFoundError(f"Meal plan not found: {plan_id}")
+
+    item_rows = conn.execute(
+        """
+        SELECT
+            mpi.id, mpi.recipe_id, r.slug, r.title_ar, r.title_en,
+            r.image_url, r.cuisine, mpi.planned_date, mpi.meal_type,
+            mpi.servings, mpi.is_cooked, mpi.explanation_ar, mpi.source_urls
+        FROM public.meal_plan_items mpi
+        JOIN public.recipes r ON r.id = mpi.recipe_id
+        WHERE mpi.meal_plan_id = %s
+        ORDER BY mpi.planned_date ASC, mpi.created_at ASC, mpi.id ASC
+        """,
+        (plan_id,),
+    ).fetchall()
+
+    scheduled_items = [
+        MealPlanItemOut(
+            id=row["id"],
+            recipe_id=row["recipe_id"],
+            slug=row["slug"],
+            title_ar=row["title_ar"],
+            title_en=row["title_en"],
+            image_url=row["image_url"],
+            cuisine=row["cuisine"],
+            planned_date=row["planned_date"],
+            meal_type=row["meal_type"],
+            servings=int(row["servings"]),
+            is_cooked=bool(row.get("is_cooked", False)),
+            source_url=(row.get("source_urls") or [""])[0],
+            explanation_ar=row.get("explanation_ar"),
+        )
+        for row in item_rows
+    ]
+
+    shopping_list_id = _ensure_shopping_list(
+        conn, plan_row=plan_row, actor_user_id=actor_user_id
+    )
+    unverified_ings: list[str] = []
+
+    if recompute_shopping:
+        # Preserve any plan-level manual overrides before rebuilding
+        existing_manual = {}
+        old_rows = conn.execute(
+            """
+            SELECT ingredient_id, canonical_unit, packs_to_buy, unit_pack_price_egp,
+                   pack_size_value, is_checked
+            FROM public.shopping_list_items
+            WHERE shopping_list_id = %s AND pricing_source = 'user_market'
+            """,
+            (shopping_list_id,),
+        ).fetchall()
+        for r in old_rows:
+            existing_manual[(r["ingredient_id"], r["canonical_unit"])] = r
+
+        recipe_ids = [item.recipe_id for item in scheduled_items]
+        recipes_by_id = _load_recipes_for_cost_recompute(conn, recipe_ids)
+        pantry_by_key, _ = _load_pantry_snapshots(conn, household_id)
+        ing_ids = [
+            line.ingredient_id
+            for recipe in recipes_by_id.values()
+            for line in recipe.ingredients
+            if not line.is_optional
+        ]
+        prices_by_key = _load_ingredient_prices(conn, ing_ids, household_id=household_id)
+        fresh_items, unverified_ings, _, _, _ = aggregate_plan_shopping_requirements(
+            scheduled_items=scheduled_items,
+            recipes_by_id=recipes_by_id,
+            pantry_by_key=pantry_by_key,
+            prices_by_key=prices_by_key,
+        )
+
+        conn.execute(
+            "DELETE FROM public.shopping_list_items WHERE shopping_list_id = %s",
+            (shopping_list_id,),
+        )
+        for s_item in fresh_items:
+            key = (s_item.ingredient_id, s_item.canonical_unit)
+            manual = existing_manual.get(key)
+            if manual is not None:
+                packs = int(manual["packs_to_buy"])
+                unit_p = Decimal(str(manual["unit_pack_price_egp"])).quantize(_MONEY_QUANT)
+                p_size = (
+                    Decimal(str(manual["pack_size_value"]))
+                    if manual.get("pack_size_value") is not None
+                    else s_item.pack_size_value
+                )
+                l_pack, l_cons, eff_size, p_status = compute_manual_market_price_line(
+                    missing_canonical_qty=s_item.missing_canonical_qty,
+                    packs_to_buy=packs,
+                    unit_pack_price_egp=unit_p,
+                    pack_size_value=p_size,
+                )
+                is_checked = bool(manual.get("is_checked", False))
+            else:
+                packs = s_item.packs_to_buy
+                unit_p = s_item.unit_pack_price_egp
+                l_pack = s_item.line_pack_cost_egp
+                l_cons = s_item.line_consumption_cost_egp
+                eff_size = s_item.pack_size_value
+                p_status = s_item.pricing_status
+                is_checked = False
+
+            conn.execute(
+                """
+                INSERT INTO public.shopping_list_items (
+                    shopping_list_id, ingredient_id,
+                    required_canonical_qty, available_home_qty, canonical_unit,
+                    selected_product_id, selected_store_offer_id,
+                    packs_to_buy, unit_pack_price_egp,
+                    line_pack_cost_egp, line_consumption_cost_egp,
+                    pricing_source, pack_size_value, is_checked
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    shopping_list_id,
+                    s_item.ingredient_id,
+                    s_item.required_canonical_qty,
+                    s_item.available_home_qty,
+                    s_item.canonical_unit,
+                    s_item.selected_product_id,
+                    s_item.selected_store_offer_id,
+                    packs,
+                    unit_p,
+                    l_pack,
+                    l_cons,
+                    p_status,
+                    eff_size,
+                    is_checked,
+                ),
+            )
+
+    # Read persisted shopping items & compute exact Decimal totals
+    s_rows = conn.execute(
+        """
+        SELECT
+            sli.id, sli.ingredient_id, i.slug, i.name_ar, i.name_en,
+            sli.required_canonical_qty, sli.available_home_qty,
+            sli.missing_canonical_qty, sli.canonical_unit,
+            sli.selected_product_id, p.name_ar AS selected_product_name_ar,
+            p.name_en AS selected_product_name_en,
+            sli.selected_store_offer_id, so.store_id,
+            sli.pack_size_value, sli.packs_to_buy,
+            sli.unit_pack_price_egp, sli.line_pack_cost_egp,
+            sli.line_consumption_cost_egp, sli.pricing_source,
+            sli.is_checked
+        FROM public.shopping_list_items sli
+        JOIN public.ingredients i ON i.id = sli.ingredient_id
+        LEFT JOIN public.products p ON p.id = sli.selected_product_id
+        LEFT JOIN public.v_public_store_offers so ON so.store_offer_id = sli.selected_store_offer_id
+        WHERE sli.shopping_list_id = %s
+        ORDER BY i.slug ASC, sli.id ASC
+        """,
+        (shopping_list_id,),
+    ).fetchall()
+
+    shopping_items: list[MealPlanShoppingItemOut] = []
+    unpriced_ings: list[str] = []
+    total_pack_cost = _ZERO
+    total_cons_cost = _ZERO
+
+    for r in s_rows:
+        p_src = r.get("pricing_source") or "unpriced"
+        if p_src == "unpriced" and Decimal(str(r["line_pack_cost_egp"])) > _ZERO:
+            p_src = "store_offer" if r.get("selected_store_offer_id") else "catalog_price"
+        l_pack = Decimal(str(r["line_pack_cost_egp"])).quantize(_MONEY_QUANT)
+        l_cons = Decimal(str(r["line_consumption_cost_egp"])).quantize(_MONEY_QUANT)
+        total_pack_cost += l_pack
+        total_cons_cost += l_cons
+        if p_src == "unpriced":
+            unpriced_ings.append(r["name_ar"] or r["name_en"] or r["slug"])
+
+        shopping_items.append(
+            MealPlanShoppingItemOut(
+                id=r["id"],
+                ingredient_id=r["ingredient_id"],
+                slug=r["slug"],
+                name_ar=r["name_ar"],
+                name_en=r["name_en"],
+                required_canonical_qty=Decimal(str(r["required_canonical_qty"])).quantize(_QTY_QUANT),
+                available_home_qty=Decimal(str(r["available_home_qty"])).quantize(_QTY_QUANT),
+                missing_canonical_qty=Decimal(str(r["missing_canonical_qty"])).quantize(_QTY_QUANT),
+                canonical_unit=r["canonical_unit"],
+                pricing_status=p_src,
+                selected_product_id=r.get("selected_product_id"),
+                selected_product_name_ar=r.get("selected_product_name_ar"),
+                selected_product_name_en=r.get("selected_product_name_en"),
+                selected_store_offer_id=r.get("selected_store_offer_id"),
+                store_id=r.get("store_id"),
+                pack_size_value=(
+                    Decimal(str(r["pack_size_value"])).quantize(_QTY_QUANT)
+                    if r.get("pack_size_value") is not None
+                    else None
+                ),
+                packs_to_buy=int(r["packs_to_buy"]),
+                unit_pack_price_egp=Decimal(str(r["unit_pack_price_egp"])).quantize(_MONEY_QUANT),
+                line_pack_cost_egp=l_pack,
+                line_consumption_cost_egp=l_cons,
+                is_checked=bool(r.get("is_checked", False)),
+            )
+        )
+
+    total_pack_cost = total_pack_cost.quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    total_cons_cost = total_cons_cost.quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    budget_egp = (
+        Decimal(str(plan_row["budget_egp"])).quantize(_MONEY_QUANT)
+        if plan_row.get("budget_egp") is not None
+        else None
+    )
+    budget_exceeded = bool(budget_egp is not None and total_pack_cost > budget_egp)
+    budget_gap = (
+        (total_pack_cost - budget_egp).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+        if budget_exceeded and budget_egp is not None
+        else _ZERO
+    )
+
+    conn.execute(
+        """
+        UPDATE public.meal_plans
+        SET estimated_pack_cost_egp = %s,
+            estimated_consumption_cost_egp = %s
+        WHERE id = %s AND household_id = %s
+        """,
+        (total_pack_cost, total_cons_cost, plan_id, household_id),
+    )
+    conn.execute(
+        """
+        UPDATE public.shopping_lists
+        SET total_pack_cost_egp = %s,
+            budget_egp = %s,
+            budget_exceeded = %s
+        WHERE id = %s AND household_id = %s
+        """,
+        (total_pack_cost, budget_egp, budget_exceeded, shopping_list_id, household_id),
+    )
+
+    start_d: date = plan_row["start_date"]
+    end_d: date = plan_row["end_date"]
+    days = max(1, (end_d - start_d).days + 1)
+    meals_per_day = max(1, min(3, round(len(scheduled_items) / days))) if scheduled_items else 1
+
+    ar_summary = (
+        f"خطة مخصصة تضم {len(scheduled_items)} وجبات. "
+        f"إجمالي شراء العبوات: {total_pack_cost} ج.م مقابل الاستهلاك الفعلي: {total_cons_cost} ج.م."
+    )
+    en_summary = (
+        f"Custom plan with {len(scheduled_items)} meal(s). "
+        f"Total pack cost: {total_pack_cost} EGP vs. consumption cost: {total_cons_cost} EGP."
+    )
+    if budget_exceeded:
+        ar_summary += f" تتجاوز الميزانية بـ {budget_gap} ج.م."
+        en_summary += f" Over budget by {budget_gap} EGP."
+
+    return MealPlanGenerateOut(
+        plan_id=plan_id,
+        shopping_list_id=shopping_list_id,
+        title=plan_row["title"],
+        start_date=start_d,
+        end_date=end_d,
+        days=days,
+        meals_per_day=meals_per_day,
+        servings=int(plan_row["household_size"]),
+        budget_egp=budget_egp,
+        estimated_pack_cost_egp=total_pack_cost,
+        estimated_consumption_cost_egp=total_cons_cost,
+        budget_exceeded=budget_exceeded,
+        budget_gap_egp=budget_gap,
+        generation_mode="saved_custom",
+        model_used=None,
+        summary_ar=ar_summary,
+        summary_en=en_summary,
+        items=scheduled_items,
+        shopping_items=shopping_items,
+        use_it_first_items=[],
+        unverified_ingredients=unverified_ings,
+        unpriced_ingredients=sorted(set(unpriced_ings)),
+        safety_notices_ar=[],
+        excluded_counts_by_state={},
+        active_allergens=[],
+    )
+
+
+def get_household_meal_plan(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    actor_user_id: UUID,
+) -> MealPlanGenerateOut:
+    """Fetch a single saved household meal plan with editable items & shopping rows."""
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=False,
+    )
+
+
+def update_household_meal_plan(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    actor_user_id: UUID,
+    payload: MealPlanUpdateRequest,
+) -> MealPlanGenerateOut:
+    """Rename, change budget, or change status on an existing household meal plan."""
+    assignments: list[str] = []
+    params: list[Any] = []
+    if "title" in payload.model_fields_set and payload.title is not None:
+        assignments.append("title = %s")
+        params.append(payload.title.strip())
+    if "budget_egp" in payload.model_fields_set:
+        assignments.append("budget_egp = %s")
+        params.append(
+            payload.budget_egp.quantize(_MONEY_QUANT)
+            if payload.budget_egp is not None
+            else None
+        )
+    if "status" in payload.model_fields_set and payload.status is not None:
+        assignments.append("status = %s")
+        params.append(payload.status)
+
+    if assignments:
+        params.extend([plan_id, household_id])
+        updated = conn.execute(
+            f"""
+            UPDATE public.meal_plans
+            SET {', '.join(assignments)}
+            WHERE id = %s AND household_id = %s
+            RETURNING id
+            """,
+            tuple(params),
+        ).fetchone()
+        if updated is None:
+            raise MealPlanNotFoundError(f"Meal plan not found: {plan_id}")
+
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=False,
+    )
+
+
+def delete_household_meal_plan(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+) -> None:
+    """Delete a saved household meal plan and its linked shopping list."""
+    exists = conn.execute(
+        "SELECT id FROM public.meal_plans WHERE id = %s AND household_id = %s LIMIT 1",
+        (plan_id, household_id),
+    ).fetchone()
+    if exists is None:
+        raise MealPlanNotFoundError(f"Meal plan not found: {plan_id}")
+
+    conn.execute(
+        "DELETE FROM public.shopping_lists WHERE meal_plan_id = %s AND household_id = %s",
+        (plan_id, household_id),
+    )
+    conn.execute(
+        "DELETE FROM public.meal_plans WHERE id = %s AND household_id = %s",
+        (plan_id, household_id),
+    )
+
+
+def add_meal_plan_item(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    actor_user_id: UUID,
+    payload: MealPlanItemAddRequest,
+    constraints: Sequence[DietaryConstraintOut],
+) -> MealPlanGenerateOut:
+    """Add an allergy-safe recipe to a saved meal plan and recompute shopping costs."""
+    plan_row = conn.execute(
+        "SELECT id, start_date, end_date FROM public.meal_plans WHERE id = %s AND household_id = %s LIMIT 1",
+        (plan_id, household_id),
+    ).fetchone()
+    if plan_row is None:
+        raise MealPlanNotFoundError(f"Meal plan not found: {plan_id}")
+
+    recipe_row = _assert_recipe_safe_for_household(
+        conn,
+        recipe_id=payload.recipe_id,
+        household_id=household_id,
+        constraints=constraints,
+    )
+
+    conn.execute(
+        """
+        INSERT INTO public.meal_plan_items (
+            meal_plan_id, recipe_id, planned_date, meal_type,
+            servings, is_cooked, explanation_ar, source_urls
+        )
+        VALUES (%s, %s, %s, %s, %s, false, %s, %s)
+        """,
+        (
+            plan_id,
+            payload.recipe_id,
+            payload.planned_date,
+            payload.meal_type,
+            payload.servings,
+            "أُضيفت يدويًا إلى خطتك.",
+            [recipe_row["source_url"]] if recipe_row.get("source_url") else [],
+        ),
+    )
+    # Expand plan date range if added meal falls outside current bounds
+    new_start = min(plan_row["start_date"], payload.planned_date)
+    new_end = max(plan_row["end_date"], payload.planned_date)
+    if new_start != plan_row["start_date"] or new_end != plan_row["end_date"]:
+        conn.execute(
+            "UPDATE public.meal_plans SET start_date = %s, end_date = %s WHERE id = %s AND household_id = %s",
+            (new_start, new_end, plan_id, household_id),
+        )
+
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=True,
+    )
+
+
+def update_meal_plan_item(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    item_id: UUID,
+    actor_user_id: UUID,
+    payload: MealPlanItemUpdateRequest,
+    constraints: Sequence[DietaryConstraintOut],
+) -> MealPlanGenerateOut:
+    """Swap recipe (fail-closed allergen check), edit servings/day, or toggle cooked state."""
+    existing = conn.execute(
+        """
+        SELECT mpi.id
+        FROM public.meal_plan_items mpi
+        JOIN public.meal_plans mp ON mp.id = mpi.meal_plan_id
+        WHERE mpi.id = %s AND mpi.meal_plan_id = %s AND mp.household_id = %s
+        LIMIT 1
+        """,
+        (item_id, plan_id, household_id),
+    ).fetchone()
+    if existing is None:
+        raise MealPlanNotFoundError(f"Meal plan item not found: {item_id}")
+
+    assignments: list[str] = []
+    params: list[Any] = []
+    recompute = False
+
+    if "recipe_id" in payload.model_fields_set and payload.recipe_id is not None:
+        recipe_row = _assert_recipe_safe_for_household(
+            conn,
+            recipe_id=payload.recipe_id,
+            household_id=household_id,
+            constraints=constraints,
+        )
+        assignments.append("recipe_id = %s")
+        params.append(payload.recipe_id)
+        assignments.append("source_urls = %s")
+        params.append([recipe_row["source_url"]] if recipe_row.get("source_url") else [])
+        assignments.append("explanation_ar = %s")
+        params.append("تم تبديل الوجبة يدويًا.")
+        recompute = True
+
+    if "planned_date" in payload.model_fields_set and payload.planned_date is not None:
+        assignments.append("planned_date = %s")
+        params.append(payload.planned_date)
+    if "meal_type" in payload.model_fields_set and payload.meal_type is not None:
+        assignments.append("meal_type = %s")
+        params.append(payload.meal_type)
+    if "servings" in payload.model_fields_set and payload.servings is not None:
+        assignments.append("servings = %s")
+        params.append(payload.servings)
+        recompute = True
+    if "is_cooked" in payload.model_fields_set and payload.is_cooked is not None:
+        assignments.append("is_cooked = %s")
+        params.append(payload.is_cooked)
+
+    if assignments:
+        params.extend([item_id, plan_id])
+        conn.execute(
+            f"""
+            UPDATE public.meal_plan_items
+            SET {', '.join(assignments)}
+            WHERE id = %s AND meal_plan_id = %s
+            """,
+            tuple(params),
+        )
+
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=recompute,
+    )
+
+
+def delete_meal_plan_item(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    item_id: UUID,
+    actor_user_id: UUID,
+) -> MealPlanGenerateOut:
+    """Remove a meal from a plan and recalculate missing ingredients & costs."""
+    deleted = conn.execute(
+        """
+        DELETE FROM public.meal_plan_items mpi
+        USING public.meal_plans mp
+        WHERE mpi.id = %s
+          AND mpi.meal_plan_id = mp.id
+          AND mp.id = %s
+          AND mp.household_id = %s
+        RETURNING mpi.id
+        """,
+        (item_id, plan_id, household_id),
+    ).fetchone()
+    if deleted is None:
+        raise MealPlanNotFoundError(f"Meal plan item not found: {item_id}")
+
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=True,
+    )
+
+
+def update_shopping_item_market_price(
+    conn: Any,
+    household_id: UUID,
+    plan_id: UUID,
+    shopping_item_id: UUID,
+    actor_user_id: UUID,
+    payload: MealPlanShoppingItemPriceUpdate,
+) -> MealPlanGenerateOut:
+    """Save user-entered real-market pack count & price (pure `Decimal`) + household price book."""
+    row = conn.execute(
+        """
+        SELECT
+            sli.id, sli.shopping_list_id, sli.ingredient_id,
+            sli.missing_canonical_qty, sli.canonical_unit, sli.pack_size_value
+        FROM public.shopping_list_items sli
+        JOIN public.shopping_lists sl ON sl.id = sli.shopping_list_id
+        WHERE sli.id = %s
+          AND sl.meal_plan_id = %s
+          AND sl.household_id = %s
+        LIMIT 1
+        """,
+        (shopping_item_id, plan_id, household_id),
+    ).fetchone()
+    if row is None:
+        raise MealPlanNotFoundError(f"Shopping item not found: {shopping_item_id}")
+
+    missing_qty = Decimal(str(row["missing_canonical_qty"]))
+    existing_pack_size = (
+        Decimal(str(row["pack_size_value"]))
+        if row.get("pack_size_value") is not None
+        else None
+    )
+    chosen_pack_size = payload.pack_size_value or existing_pack_size
+
+    line_pack_cost, line_cons_cost, eff_pack_size, pricing_status = (
+        compute_manual_market_price_line(
+            missing_canonical_qty=missing_qty,
+            packs_to_buy=payload.packs_to_buy,
+            unit_pack_price_egp=payload.unit_pack_price_egp,
+            pack_size_value=chosen_pack_size,
+        )
+    )
+    unit_price = payload.unit_pack_price_egp.quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+
+    conn.execute(
+        """
+        UPDATE public.shopping_list_items
+        SET packs_to_buy = %s,
+            unit_pack_price_egp = %s,
+            line_pack_cost_egp = %s,
+            line_consumption_cost_egp = %s,
+            pack_size_value = %s,
+            pricing_source = %s
+        WHERE id = %s
+        """,
+        (
+            payload.packs_to_buy,
+            unit_price,
+            line_pack_cost,
+            line_cons_cost,
+            eff_pack_size,
+            pricing_status,
+            shopping_item_id,
+        ),
+    )
+
+    if payload.save_to_household_prices and unit_price > _ZERO:
+        conn.execute(
+            """
+            INSERT INTO public.household_ingredient_prices (
+                household_id, ingredient_id, canonical_unit,
+                pack_size_value, unit_pack_price_egp, updated_by
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (household_id, ingredient_id, canonical_unit) DO UPDATE SET
+                pack_size_value = EXCLUDED.pack_size_value,
+                unit_pack_price_egp = EXCLUDED.unit_pack_price_egp,
+                updated_by = EXCLUDED.updated_by
+            """,
+            (
+                household_id,
+                row["ingredient_id"],
+                row["canonical_unit"],
+                eff_pack_size,
+                unit_price,
+                actor_user_id,
+            ),
+        )
+
+    return _recalculate_and_load_plan(
+        conn,
+        household_id=household_id,
+        plan_id=plan_id,
+        actor_user_id=actor_user_id,
+        recompute_shopping=False,
     )
 
 
@@ -1027,6 +1963,7 @@ def list_household_meal_plans(conn: Any, household_id: UUID) -> list[SavedMealPl
     item_rows = conn.execute(
         """
         SELECT
+            mpi.id,
             mpi.meal_plan_id,
             mpi.recipe_id,
             r.slug,
@@ -1037,6 +1974,7 @@ def list_household_meal_plans(conn: Any, household_id: UUID) -> list[SavedMealPl
             mpi.planned_date,
             mpi.meal_type,
             mpi.servings,
+            mpi.is_cooked,
             mpi.explanation_ar,
             mpi.source_urls
         FROM public.meal_plan_items mpi
@@ -1052,6 +1990,7 @@ def list_household_meal_plans(conn: Any, household_id: UUID) -> list[SavedMealPl
         urls = row.get("source_urls") or []
         items_by_plan.setdefault(row["meal_plan_id"], []).append(
             MealPlanItemOut(
+                id=row.get("id"),
                 recipe_id=row["recipe_id"],
                 slug=row["slug"],
                 title_ar=row["title_ar"],
@@ -1061,6 +2000,7 @@ def list_household_meal_plans(conn: Any, household_id: UUID) -> list[SavedMealPl
                 planned_date=row["planned_date"],
                 meal_type=row["meal_type"],
                 servings=int(row["servings"]),
+                is_cooked=bool(row.get("is_cooked", False)),
                 source_url=urls[0] if urls else "",
                 explanation_ar=row.get("explanation_ar"),
             )

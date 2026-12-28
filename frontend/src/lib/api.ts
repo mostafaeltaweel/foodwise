@@ -419,7 +419,8 @@ export interface OrderInventorySyncResult {
 }
 
 export type MealPlanMealType = "breakfast" | "lunch" | "dinner" | "snack";
-export type PricingStatus = "store_offer" | "catalog_price" | "unpriced";
+export type PricingStatus = "store_offer" | "catalog_price" | "user_market" | "unpriced";
+export type MealPlanStatus = "draft" | "active" | "completed" | "archived";
 
 export interface MealPlanGenerateInput {
   days?: number;
@@ -435,7 +436,36 @@ export interface MealPlanGenerateInput {
   save_plan?: boolean;
 }
 
+export interface MealPlanUpdateInput {
+  title?: string;
+  budget_egp?: string | null;
+  status?: MealPlanStatus;
+}
+
+export interface MealPlanItemAddInput {
+  recipe_id: string;
+  planned_date: string;
+  meal_type: MealPlanMealType;
+  servings?: number;
+}
+
+export interface MealPlanItemUpdateInput {
+  recipe_id?: string;
+  planned_date?: string;
+  meal_type?: MealPlanMealType;
+  servings?: number;
+  is_cooked?: boolean;
+}
+
+export interface MealPlanShoppingItemPriceUpdateInput {
+  packs_to_buy: number;
+  unit_pack_price_egp: string;
+  pack_size_value?: string | null;
+  save_to_household_prices?: boolean;
+}
+
 export interface MealPlanItemOut {
+  id?: string | null;
   recipe_id: string;
   slug: string;
   title_ar: string;
@@ -445,6 +475,7 @@ export interface MealPlanItemOut {
   planned_date: string;
   meal_type: MealPlanMealType;
   servings: number;
+  is_cooked?: boolean;
   source_url: string;
   matched_pantry_slugs: string[];
   near_expiry_matched_slugs: string[];
@@ -455,6 +486,7 @@ export interface MealPlanItemOut {
 }
 
 export interface MealPlanShoppingItemOut {
+  id?: string | null;
   ingredient_id: string;
   slug: string;
   name_ar: string;
@@ -474,6 +506,7 @@ export interface MealPlanShoppingItemOut {
   unit_pack_price_egp: string;
   line_pack_cost_egp: string;
   line_consumption_cost_egp: string;
+  is_checked?: boolean;
 }
 
 export interface UseItFirstItemOut {
@@ -583,6 +616,7 @@ export interface InventoryBatch {
   id: string;
   household_id: string;
   ingredient_id: string;
+  custom_item_name?: string | null;
   ingredient_name_ar?: string | null;
   ingredient_name_en?: string | null;
   product_id: string | null;
@@ -605,10 +639,11 @@ export interface InventoryBatch {
 }
 
 export interface InventoryBatchInput {
-  ingredient_id: string;
+  ingredient_id?: string | null;
+  custom_item_name?: string | null;
   product_id?: string | null;
   quantity: string;
-  unit: CanonicalUnit;
+  unit: CanonicalUnit | "kg" | "l";
   purchased_at?: string | null;
   expires_at?: string | null;
   storage_location: StorageLocation;
@@ -929,6 +964,12 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(payload) },
       token,
     ),
+  deleteInventoryBatch: (householdId: string, batchId: string, token: string) =>
+    request<void>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/inventory/${encodeURIComponent(batchId)}`,
+      { method: "DELETE" },
+      token,
+    ),
   deductInventoryBatch: (householdId: string, payload: InventoryDeductionInput, token: string) =>
     request<InventoryDeductionResult>(
       `/api/v1/households/${encodeURIComponent(householdId)}/inventory/deduct`,
@@ -951,6 +992,75 @@ export const api = {
     request<SavedMealPlanSummary[]>(
       `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans`,
       {},
+      token,
+    ),
+  getMealPlan: (householdId: string, planId: string, token: string) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}`,
+      {},
+      token,
+    ),
+  updateMealPlan: (
+    householdId: string,
+    planId: string,
+    payload: MealPlanUpdateInput,
+    token: string,
+  ) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteMealPlan: (householdId: string, planId: string, token: string) =>
+    request<void>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  addMealPlanItem: (
+    householdId: string,
+    planId: string,
+    payload: MealPlanItemAddInput,
+    token: string,
+  ) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}/items`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateMealPlanItem: (
+    householdId: string,
+    planId: string,
+    itemId: string,
+    payload: MealPlanItemUpdateInput,
+    token: string,
+  ) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteMealPlanItem: (
+    householdId: string,
+    planId: string,
+    itemId: string,
+    token: string,
+  ) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  updateMealPlanShoppingItemPrice: (
+    householdId: string,
+    planId: string,
+    shoppingItemId: string,
+    payload: MealPlanShoppingItemPriceUpdateInput,
+    token: string,
+  ) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}/shopping-items/${encodeURIComponent(shoppingItemId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
       token,
     ),
 };
