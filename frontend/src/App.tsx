@@ -1315,7 +1315,13 @@ function CopilotPanel({
       setQ("");
       window.setTimeout(() => threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 80);
     } catch (x) {
-      setErr(x instanceof ApiError && x.status === 429 ? "طلبات كثيرة، حاول بعد قليل" : (x as Error).message);
+      if (x instanceof ApiError && x.status === 429) {
+        setErr("طلبات كثيرة، حاول بعد قليل");
+      } else if (x instanceof ApiError && x.status === 401) {
+        setErr("انتهت صلاحية جلستك. سجّل الدخول مرة أخرى.");
+      } else {
+        setErr((x as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -1687,6 +1693,21 @@ function SearchPanel({
       });
       if (sequence === requestSequence.current) setRes(result);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && token) {
+        try {
+          const guestResult = await api.searchRecipes(queryText, null, null, {
+            cuisine: selectedCuisine || null,
+            topK: 25,
+          });
+          if (sequence === requestSequence.current) setRes(guestResult);
+          return;
+        } catch {
+          if (sequence === requestSequence.current) {
+            setErr("انتهت صلاحية جلستك. سجّل الدخول مرة أخرى.");
+          }
+          return;
+        }
+      }
       if (sequence === requestSequence.current) setErr((error as Error).message);
     } finally {
       if (sequence === requestSequence.current) setBusy(false);
@@ -3490,11 +3511,21 @@ export default function App() {
         setHouseholdName(first?.name ?? "");
         setHouseholdLoadState("ready");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (cancelled) return;
         setHousehold(null);
         setHouseholdId(null);
         setHouseholdName("");
+        if (error instanceof ApiError && error.status === 401) {
+          void supabase?.auth.signOut({ scope: "local" });
+          setSession(null);
+          setHouseholdLoadState("idle");
+          setAuthBanner({
+            tone: "warn",
+            text: "انتهت صلاحية جلستك. سجّل الدخول مرة أخرى للمتابعة.",
+          });
+          return;
+        }
         setHouseholdLoadState("error");
       });
 
