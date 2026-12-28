@@ -2337,15 +2337,14 @@ function BarcodePanel({
         const container = document.getElementById("barcode-camera");
         if (!container) return;
 
-        const activeScanner = new Html5Qrcode("barcode-camera", {
-          formatsToSupport: formats,
-          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-          verbose: false,
-        });
-        scanner = activeScanner;
-        scannerRef.current = activeScanner;
+        const makeScanner = () =>
+          new Html5Qrcode("barcode-camera", {
+            formatsToSupport: formats,
+            experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+            verbose: false,
+          });
 
-        const scanConfig = {
+        const baseScanConfig = {
           fps: 15,
           aspectRatio: 1.777,
           disableFlip: false,
@@ -2355,8 +2354,9 @@ function BarcodePanel({
           }),
         };
 
+        let decodedOnce = false;
         const onDecoded = (decodedText: string) => {
-          if (disposed) return;
+          if (disposed || decodedOnce) return;
           const scannedBarcode = extractBarcodeDigits(decodedText);
           if (!scannedBarcode) {
             setCameraError(
@@ -2366,6 +2366,7 @@ function BarcodePanel({
             );
             return;
           }
+          decodedOnce = true;
           setEan(scannedBarcode);
           setCameraError(null);
           setCameraReady(false);
@@ -2377,24 +2378,66 @@ function BarcodePanel({
           // Frames without a readable barcode are expected while scanning.
         };
 
-        const primarySource: string | MediaTrackConstraints = chosenCameraId
-          ? {
-              deviceId: { exact: chosenCameraId },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            }
-          : {
-              facingMode: "environment",
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            };
+        // html5-qrcode requires cameraIdOrConfig to be a string OR a 1-key object
+        // ({ facingMode } or { deviceId }); passing width/height there throws and
+        // permanently wedges the internal stateManager transition flag.
+        const attempts: {
+          source: string | MediaTrackConstraints;
+          videoConstraints?: MediaTrackConstraints;
+        }[] = [
+          {
+            source: chosenCameraId ? chosenCameraId : { facingMode: "environment" },
+            videoConstraints: chosenCameraId
+              ? { deviceId: { exact: chosenCameraId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+          },
+          {
+            source: { facingMode: "environment" },
+          },
+          {
+            source: chosenCameraId ? chosenCameraId : { facingMode: "user" },
+          },
+        ];
 
-        try {
-          await activeScanner.start(primarySource, scanConfig, onDecoded, onScanFail);
-        } catch {
+        let activeScanner: Html5QrcodeInstance | null = null;
+        let lastStartError: unknown = null;
+        for (const attempt of attempts) {
           if (disposed) return;
-          // Retry with simple constraints for older mobile browsers / webcams
-          await activeScanner.start({ facingMode: "environment" }, scanConfig, onDecoded, onScanFail);
+          const candidate = makeScanner();
+          scanner = candidate;
+          scannerRef.current = candidate;
+          try {
+            await candidate.start(
+              attempt.source,
+              attempt.videoConstraints
+                ? { ...baseScanConfig, videoConstraints: attempt.videoConstraints }
+                : baseScanConfig,
+              onDecoded,
+              onScanFail,
+            );
+            activeScanner = candidate;
+            break;
+          } catch (attemptErr) {
+            lastStartError = attemptErr;
+            try {
+              if (candidate.isScanning) {
+                await candidate.stop();
+              }
+            } catch {
+              // ignore cleanup errors on failed start
+            }
+            try {
+              candidate.clear();
+            } catch {
+              // ignore cleanup errors on failed start
+            }
+            scanner = null;
+            scannerRef.current = null;
+          }
+        }
+
+        if (!activeScanner) {
+          throw lastStartError ?? new Error("Camera could not be started");
         }
         if (disposed) {
           if (activeScanner.isScanning) {
