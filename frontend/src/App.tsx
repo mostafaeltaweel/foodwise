@@ -11,7 +11,6 @@ import {
   type ConsumptionLog,
   type CopilotAnswer,
   type DietaryConstraint,
-  type DerivedExpiryStatus,
   type Household,
   type HouseholdMemberProfile,
   type Ingredient,
@@ -26,10 +25,16 @@ import {
   type UserProfile,
 } from "./lib/api";
 import { FamilyHubPanel } from "./FamilyHubPanel";
-import { StorefrontPanel } from "./StorefrontPanel";
+import { StorefrontPanel, type StorefrontView } from "./StorefrontPanel";
 import {
+  ALLERGEN_LABELS_BY_LANG,
   COPY,
   applyDocumentLang,
+  getAllergenLabel,
+  getCuisineLabel,
+  getExpiryLabel,
+  getStorageLabel,
+  getUnitLabel,
   loadStoredLang,
   pickLocalized,
   saveStoredLang,
@@ -104,12 +109,6 @@ const STORAGE_LABELS: Record<StorageLocation, string> = {
   fridge: "الثلاجة",
   freezer: "الفريزر",
   pantry: "خزانة الطعام",
-};
-
-const EXPIRY_LABELS: Record<DerivedExpiryStatus, string> = {
-  valid: "صلاحية مؤكدة",
-  expired: "منتهي الصلاحية",
-  unknown: "غير مؤكد",
 };
 
 const UNIT_LABELS: Record<CanonicalUnit, string> = {
@@ -217,19 +216,49 @@ function authErrorMessage(message: string): string {
   return "تعذر إكمال الطلب. راجع البيانات أو حاول مرة أخرى بعد قليل.";
 }
 
+function mapShoppingUnitToCanonical(rawUnit: string, rawQty: string): { qty: string; unit: CanonicalUnit } | null {
+  const num = Number(rawQty);
+  const baseQty = Number.isFinite(num) && num > 0 ? num : 1;
+  const u = rawUnit.trim().toLowerCase();
+  if (u === "كجم" || u === "كيلو" || u === "kg") return { qty: (baseQty * 1000).toFixed(3), unit: "g" };
+  if (u === "جرام" || u === "جم" || u === "g") return { qty: baseQty.toFixed(3), unit: "g" };
+  if (u === "لتر" || u === "l") return { qty: (baseQty * 1000).toFixed(3), unit: "ml" };
+  if (u === "ملليلتر" || u === "مل" || u === "ml") return { qty: baseQty.toFixed(3), unit: "ml" };
+  if (["عبوة", "قطعة", "كرتونة", "ربطة", "pack", "pcs", "piece", "carton", "bunch", ""].includes(u)) {
+    return { qty: baseQty.toFixed(3), unit: "pcs" };
+  }
+  return null;
+}
+
+function todayCairoIso(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Cairo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
 function AuthBox({
+  lang = "ar",
   session,
   isPasswordRecovery,
   authBanner,
   onClearAuthBanner,
   onRecoveryComplete,
 }: {
+  lang?: Lang;
   session: Session | null;
   isPasswordRecovery: boolean;
   authBanner: AuthBannerState | null;
   onClearAuthBanner: () => void;
   onRecoveryComplete: (message: string) => void;
 }) {
+  const isEn = lang === "en";
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -333,13 +362,17 @@ function AuthBox({
     return (
       <section className="fw-card mx-auto w-full max-w-xl space-y-5 p-6 sm:p-8">
         <div className="space-y-1.5">
-          <h2 className="text-2xl font-extrabold">تعيين كلمة مرور جديدة</h2>
-          <p className="text-sm text-muted">اختر كلمة مرور جديدة قوية لحسابك (8 أحرف على الأقل).</p>
+          <h2 className="text-2xl font-extrabold">{isEn ? "Set New Password" : "تعيين كلمة مرور جديدة"}</h2>
+          <p className="text-sm text-muted">
+            {isEn ? "Choose a strong password (at least 8 characters)." : "اختر كلمة مرور جديدة قوية لحسابك (8 أحرف على الأقل)."}
+          </p>
         </div>
         {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
         <form onSubmit={(event) => void handlePasswordUpdate(event, true)} className="space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="recovery-new-password" className="block text-sm font-bold">كلمة المرور الجديدة</label>
+            <label htmlFor="recovery-new-password" className="block text-sm font-bold">
+              {isEn ? "New password" : "كلمة المرور الجديدة"}
+            </label>
             <div className="flex gap-2">
               <input
                 id="recovery-new-password"
@@ -348,22 +381,24 @@ function AuthBox({
                 minLength={8}
                 autoComplete="new-password"
                 className="min-h-12 min-w-0 flex-1 rounded-xl border bg-white px-4"
-                placeholder="8 أحرف على الأقل"
+                placeholder={isEn ? "At least 8 characters" : "8 أحرف على الأقل"}
                 value={newPassword}
                 onChange={(event) => setNewPassword(event.target.value)}
               />
               <button
                 type="button"
-                aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                aria-label={showPassword ? (isEn ? "Hide password" : "إخفاء كلمة المرور") : isEn ? "Show password" : "إظهار كلمة المرور"}
                 onClick={() => setShowPassword((visible) => !visible)}
                 className="min-h-12 rounded-xl border bg-surface-subtle/60 px-4 text-sm font-bold text-muted hover:text-ink"
               >
-                {showPassword ? "إخفاء" : "إظهار"}
+                {showPassword ? (isEn ? "Hide" : "إخفاء") : isEn ? "Show" : "إظهار"}
               </button>
             </div>
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="recovery-confirm-password" className="block text-sm font-bold">تأكيد كلمة المرور الجديدة</label>
+            <label htmlFor="recovery-confirm-password" className="block text-sm font-bold">
+              {isEn ? "Confirm new password" : "تأكيد كلمة المرور الجديدة"}
+            </label>
             <input
               id="recovery-confirm-password"
               type={showPassword ? "text" : "password"}
@@ -380,7 +415,7 @@ function AuthBox({
             disabled={busy || !supabase}
             className="min-h-12 w-full rounded-xl bg-brand px-5 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
           >
-            {busy ? "جاري الحفظ..." : "حفظ كلمة المرور الجديدة"}
+            {busy ? (isEn ? "Saving..." : "جاري الحفظ...") : isEn ? "Save new password" : "حفظ كلمة المرور الجديدة"}
           </button>
         </form>
         {feedback && <Banner tone={feedback.tone}>{feedback.text}</Banner>}
@@ -394,10 +429,12 @@ function AuthBox({
       <section className="fw-card mx-auto w-full max-w-2xl space-y-5 p-6 sm:p-8">
         <div className="space-y-1">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-            حساب متصل
+            {isEn ? "Signed in" : "حساب متصل"}
           </span>
-          <h2 className="text-xl font-extrabold">حسابك المسجّل</h2>
-          <p className="text-sm text-muted">أنت متصل الآن بحساب أسرتك.</p>
+          <h2 className="text-xl font-extrabold">{isEn ? "Your Account" : "حسابك المسجّل"}</h2>
+          <p className="text-sm text-muted">
+            {isEn ? "You are connected to your household account." : "أنت متصل الآن بحساب أسرتك."}
+          </p>
         </div>
         {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
         <p className="rounded-2xl bg-surface-subtle px-4 py-3 font-mono text-sm font-semibold" dir="ltr">
@@ -406,11 +443,13 @@ function AuthBox({
 
         <details className="rounded-2xl border bg-canvas/55 p-4">
           <summary className="cursor-pointer text-sm font-bold text-ink hover:text-brand">
-            تغيير كلمة المرور
+            {isEn ? "Change password" : "تغيير كلمة المرور"}
           </summary>
           <form onSubmit={(event) => void handlePasswordUpdate(event, false)} className="mt-4 space-y-3">
             <div className="space-y-1.5">
-              <label htmlFor="account-new-password" className="block text-xs font-bold">كلمة المرور الجديدة</label>
+              <label htmlFor="account-new-password" className="block text-xs font-bold">
+                {isEn ? "New password" : "كلمة المرور الجديدة"}
+              </label>
               <div className="flex gap-2">
                 <input
                   id="account-new-password"
@@ -419,7 +458,7 @@ function AuthBox({
                   minLength={8}
                   autoComplete="new-password"
                   className="min-h-11 min-w-0 flex-1 rounded-xl border bg-white px-3.5 text-sm"
-                  placeholder="8 أحرف على الأقل"
+                  placeholder={isEn ? "At least 8 characters" : "8 أحرف على الأقل"}
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
                 />
@@ -428,12 +467,14 @@ function AuthBox({
                   onClick={() => setShowPassword((visible) => !visible)}
                   className="min-h-11 rounded-xl border bg-white px-3.5 text-xs font-bold text-muted hover:text-ink"
                 >
-                  {showPassword ? "إخفاء" : "إظهار"}
+                  {showPassword ? (isEn ? "Hide" : "إخفاء") : isEn ? "Show" : "إظهار"}
                 </button>
               </div>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="account-confirm-password" className="block text-xs font-bold">تأكيد كلمة المرور الجديدة</label>
+              <label htmlFor="account-confirm-password" className="block text-xs font-bold">
+                {isEn ? "Confirm new password" : "تأكيد كلمة المرور الجديدة"}
+              </label>
               <input
                 id="account-confirm-password"
                 type={showPassword ? "text" : "password"}
@@ -450,7 +491,7 @@ function AuthBox({
               disabled={busy || !supabase}
               className="min-h-11 w-full rounded-xl bg-brand px-4 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-50"
             >
-              {busy ? "جاري الحفظ..." : "حفظ كلمة المرور الجديدة"}
+              {busy ? (isEn ? "Saving..." : "جاري الحفظ...") : isEn ? "Save new password" : "حفظ كلمة المرور الجديدة"}
             </button>
             {passwordChangeFeedback && <Banner tone={passwordChangeFeedback.tone}>{passwordChangeFeedback.text}</Banner>}
           </form>
@@ -470,7 +511,7 @@ function AuthBox({
             setBusy(false);
           }}
         >
-          {busy ? "جاري تسجيل الخروج..." : "تسجيل الخروج"}
+          {busy ? (isEn ? "Signing out..." : "جاري تسجيل الخروج...") : isEn ? "Sign out" : "تسجيل الخروج"}
         </button>
         {feedback && <Banner tone={feedback.tone}>{feedback.text}</Banner>}
       </section>
@@ -574,15 +615,19 @@ function AuthBox({
     <section className="fw-card mx-auto w-full max-w-xl space-y-6 p-6 sm:p-8">
       <div className="space-y-1.5">
         <h2 className="text-2xl font-extrabold">
-          {mode === "forgot" ? "إعادة تعيين كلمة المرور" : mode === "sign-up" ? "إنشاء حساب جديد" : "تسجيل الدخول"}
+          {mode === "forgot"
+            ? isEn ? "Reset Password" : "إعادة تعيين كلمة المرور"
+            : mode === "sign-up"
+              ? isEn ? "Create Account" : "إنشاء حساب جديد"
+              : isEn ? "Sign In" : "تسجيل الدخول"}
         </h2>
         <p className="text-sm text-muted">
           {mode === "forgot"
-            ? "أدخل بريدك الإلكتروني وسنرسل لك رابطًا لتعيين كلمة مرور جديدة."
-            : "لحفظ مخزون أسرتك وقيود الحساسية."}
+            ? isEn ? "Enter your email and we will send a password reset link." : "أدخل بريدك الإلكتروني وسنرسل لك رابطًا لتعيين كلمة مرور جديدة."
+            : isEn ? "Save your household pantry and allergy rules." : "لحفظ مخزون أسرتك وقيود الحساسية."}
         </p>
       </div>
-      {!supabase && <Banner tone="danger">إعداد تسجيل الدخول غير مكتمل حاليًا.</Banner>}
+      {!supabase && <Banner tone="danger">{isEn ? "Authentication setup is incomplete." : "إعداد تسجيل الدخول غير مكتمل حاليًا."}</Banner>}
       {authBanner && <Banner tone={authBanner.tone}>{authBanner.text}</Banner>}
 
       {mode !== "forgot" && (
@@ -593,7 +638,7 @@ function AuthBox({
             onClick={() => switchMode("sign-in")}
             className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-in" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
           >
-            تسجيل الدخول
+            {isEn ? "Sign in" : "تسجيل الدخول"}
           </button>
           <button
             type="button"
@@ -601,14 +646,14 @@ function AuthBox({
             onClick={() => switchMode("sign-up")}
             className={`min-h-11 rounded-xl px-4 text-sm font-bold ${mode === "sign-up" ? "bg-white text-brand shadow-sm" : "text-muted"}`}
           >
-            حساب جديد
+            {isEn ? "Create account" : "حساب جديد"}
           </button>
         </div>
       )}
 
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-1.5">
-          <label htmlFor="auth-email" className="block text-sm font-bold">البريد الإلكتروني</label>
+          <label htmlFor="auth-email" className="block text-sm font-bold">{isEn ? "Email" : "البريد الإلكتروني"}</label>
           <input
             id="auth-email"
             type="email"
@@ -624,14 +669,14 @@ function AuthBox({
         {mode !== "forgot" && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="auth-password" className="block text-sm font-bold">كلمة المرور</label>
+              <label htmlFor="auth-password" className="block text-sm font-bold">{isEn ? "Password" : "كلمة المرور"}</label>
               {mode === "sign-in" && (
                 <button
                   type="button"
                   onClick={() => switchMode("forgot")}
                   className="text-xs font-bold text-brand hover:underline"
                 >
-                  نسيت كلمة المرور؟
+                  {isEn ? "Forgot password?" : "نسيت كلمة المرور؟"}
                 </button>
               )}
             </div>
@@ -643,17 +688,17 @@ function AuthBox({
                 minLength={mode === "sign-up" ? 8 : undefined}
                 autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
                 className="min-h-12 min-w-0 flex-1 rounded-xl border bg-white px-4"
-                placeholder={mode === "sign-up" ? "8 أحرف على الأقل" : "أدخل كلمة المرور"}
+                placeholder={mode === "sign-up" ? (isEn ? "At least 8 characters" : "8 أحرف على الأقل") : isEn ? "Enter password" : "أدخل كلمة المرور"}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
               />
               <button
                 type="button"
-                aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                aria-label={showPassword ? (isEn ? "Hide password" : "إخفاء كلمة المرور") : isEn ? "Show password" : "إظهار كلمة المرور"}
                 onClick={() => setShowPassword((visible) => !visible)}
                 className="min-h-12 rounded-xl border bg-surface-subtle/60 px-4 text-sm font-bold text-muted hover:text-ink"
               >
-                {showPassword ? "إخفاء" : "إظهار"}
+                {showPassword ? (isEn ? "Hide" : "إخفاء") : isEn ? "Show" : "إظهار"}
               </button>
             </div>
           </div>
@@ -661,7 +706,7 @@ function AuthBox({
 
         {mode === "sign-up" && (
           <div className="space-y-1.5">
-            <label htmlFor="auth-confirm-password" className="block text-sm font-bold">تأكيد كلمة المرور</label>
+            <label htmlFor="auth-confirm-password" className="block text-sm font-bold">{isEn ? "Confirm password" : "تأكيد كلمة المرور"}</label>
             <input
               id="auth-confirm-password"
               type={showPassword ? "text" : "password"}
@@ -681,12 +726,12 @@ function AuthBox({
           className="min-h-12 w-full rounded-xl bg-brand px-5 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {busy
-            ? "جاري المعالجة..."
+            ? isEn ? "Processing..." : "جاري المعالجة..."
             : mode === "forgot"
-              ? "إرسال رابط إعادة التعيين"
+              ? isEn ? "Send reset link" : "إرسال رابط إعادة التعيين"
               : mode === "sign-in"
-                ? "تسجيل الدخول"
-                : "إنشاء الحساب"}
+                ? isEn ? "Sign in" : "تسجيل الدخول"
+                : isEn ? "Create account" : "إنشاء الحساب"}
         </button>
 
         {mode === "forgot" && (
@@ -695,7 +740,7 @@ function AuthBox({
             onClick={() => switchMode("sign-in")}
             className="min-h-10 w-full text-sm font-bold text-muted hover:text-brand"
           >
-            العودة لتسجيل الدخول
+            {isEn ? "Back to sign in" : "العودة لتسجيل الدخول"}
           </button>
         )}
       </form>
@@ -709,14 +754,14 @@ function AuthBox({
             onClick={() => switchMode("sign-in")}
             className="min-h-10 flex-1 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
           >
-            تسجيل الدخول
+            {isEn ? "Sign in" : "تسجيل الدخول"}
           </button>
           <button
             type="button"
             onClick={() => switchMode("forgot")}
             className="min-h-10 flex-1 rounded-xl border border-brand px-4 text-xs font-bold text-brand hover:bg-brand-soft"
           >
-            نسيت كلمة المرور؟
+            {isEn ? "Forgot password?" : "نسيت كلمة المرور؟"}
           </button>
         </div>
       )}
@@ -728,25 +773,28 @@ function AuthBox({
           onClick={() => void handleResendConfirmation(resendEmail)}
           className="min-h-10 w-full rounded-xl border border-brand/40 bg-brand-soft/60 px-4 text-xs font-bold text-brand hover:bg-brand hover:text-white disabled:opacity-50"
         >
-          {resendBusy ? "جاري الإرسال..." : "لم تصلك الرسالة؟ إعادة إرسال رسالة التأكيد"}
+          {resendBusy
+            ? isEn ? "Sending..." : "جاري الإرسال..."
+            : isEn ? "Didn't receive email? Resend confirmation" : "لم تصلك الرسالة؟ إعادة إرسال رسالة التأكيد"}
         </button>
       )}
     </section>
   );
 }
 
-function AllergenSafetyPill({ hasVerifiedConstraints }: { hasVerifiedConstraints: boolean }) {
+function AllergenSafetyPill({ hasVerifiedConstraints, lang = "ar" }: { hasVerifiedConstraints: boolean; lang?: Lang }) {
+  const isEn = lang === "en";
   if (hasVerifiedConstraints) {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-safe/25 bg-safe-soft px-2.5 py-0.5 text-xs font-bold text-safe">
         <ShieldCheckIcon className="h-3.5 w-3.5" />
-        <span>آمن لحساسيتك</span>
+        <span>{isEn ? "Allergy-safe" : "آمن لحساسيتك"}</span>
       </span>
     );
   }
   return (
     <span className="inline-flex shrink-0 items-center rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-medium text-muted">
-      راجع المكونات
+      {isEn ? "Check ingredients" : "راجع المكونات"}
     </span>
   );
 }
@@ -791,6 +839,7 @@ function saveGuestReactions(state: LocalReactionState): void {
 }
 
 function MealScopeBar({
+  lang = "ar",
   activeMembers,
   constraints,
   allergenLabels,
@@ -800,6 +849,7 @@ function MealScopeBar({
   onToggleMember,
   onOpenFamily,
 }: {
+  lang?: Lang;
   activeMembers: HouseholdMemberProfile[];
   constraints: DietaryConstraint[];
   allergenLabels: Record<AllergenCode, string>;
@@ -809,6 +859,7 @@ function MealScopeBar({
   onToggleMember: (memberId: string) => void;
   onOpenFamily: () => void;
 }) {
+  const t = COPY[lang];
   if (activeMembers.length === 0) return null;
 
   const selectedSet = new Set(selectedMemberIds);
@@ -843,11 +894,11 @@ function MealScopeBar({
   return (
     <div className="fw-card space-y-2.5 px-4 py-3.5 sm:px-5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="font-extrabold text-ink">مين هياكل الوجبة؟</span>
+        <span className="font-extrabold text-ink">{t.whoIsEating}</span>
         <div className="flex flex-wrap items-center gap-3 text-muted">
-          <span>تقدير الحصص: <strong className="text-ink">{estimatedServings}</strong></span>
+          <span>{t.estimatedServings} <strong className="text-ink">{estimatedServings}</strong></span>
           <button type="button" onClick={onOpenFamily} className="font-bold text-brand hover:underline">
-            إدارة الأسرة
+            {t.manageFamily}
           </button>
         </div>
       </div>
@@ -908,6 +959,7 @@ function MealScopeBar({
 }
 
 function RecipeDetailModal({
+  lang = "ar",
   recipe,
   hasVerifiedConstraints,
   isSaved,
@@ -919,6 +971,7 @@ function RecipeDetailModal({
   onOpenShoppingList,
   onClose,
 }: {
+  lang?: Lang;
   recipe: RecipeHit;
   hasVerifiedConstraints: boolean;
   isSaved: boolean;
@@ -930,6 +983,7 @@ function RecipeDetailModal({
   onOpenShoppingList: () => void;
   onClose: () => void;
 }) {
+  const isEn = lang === "en";
   const [addedToast, setAddedToast] = useState<string | null>(null);
   const [cookCelebrated, setCookCelebrated] = useState(false);
 
@@ -943,8 +997,10 @@ function RecipeDetailModal({
 
   const matchedSet = new Set(recipe.matched_pantry_slugs);
   const nearExpirySet = new Set(recipe.near_expiry_matched_slugs);
-  const instructions = recipe.instructions_ar?.trim() || recipe.instructions_en?.trim() || null;
-  const cuisineLabel = formatCuisineLabel(recipe.cuisine);
+  const instructions = isEn
+    ? recipe.instructions_en?.trim() || recipe.instructions_ar?.trim() || null
+    : recipe.instructions_ar?.trim() || recipe.instructions_en?.trim() || null;
+  const cuisineLabel = recipe.cuisine ? getCuisineLabel(recipe.cuisine, lang) : null;
   const youtubeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${recipe.title_ar} ${recipe.title_en}`)}`;
   const missingLines = recipe.ingredients.filter((line) => !matchedSet.has(line.slug) && !line.is_optional);
 
@@ -952,15 +1008,19 @@ function RecipeDetailModal({
     const targets = missingLines.length > 0 ? missingLines : recipe.ingredients;
     onAddShoppingNeeds(
       targets.map((line) => ({
-        name_ar: line.name_ar,
+        name_ar: pickLocalized(lang, line.name_ar, line.name_en),
         quantity: line.quantity,
-        unit_label: line.unit in UNIT_LABELS ? UNIT_LABELS[line.unit as CanonicalUnit] : line.unit,
-        note: `لوصفة ${recipe.title_ar}`,
+        unit_label: line.unit in UNIT_LABELS ? getUnitLabel(line.unit as CanonicalUnit, lang) : line.unit,
+        note: isEn ? `For ${recipe.title_en || recipe.title_ar}` : `لوصفة ${recipe.title_ar}`,
         source: "recipe",
         ingredient_slug: line.slug,
       })),
     );
-    setAddedToast(`تمت إضافة ${targets.length} مكوّن إلى قائمة مشترياتك.`);
+    setAddedToast(
+      isEn
+        ? `Added ${targets.length} ingredients to your shopping list.`
+        : `تمت إضافة ${targets.length} مكوّن إلى قائمة مشترياتك.`,
+    );
   };
 
   return (
@@ -1650,6 +1710,7 @@ function CopilotPanel({
       <div ref={threadEndRef} />
       {selectedRecipe && (
         <RecipeDetailModal
+          lang={lang}
           recipe={selectedRecipe}
           hasVerifiedConstraints={hasVerifiedConstraints}
           isSaved={savedRecipeIds.has(selectedRecipe.recipe_id)}
@@ -2087,6 +2148,7 @@ function SearchPanel({
       )}
       {selectedRecipe && (
         <RecipeDetailModal
+          lang={lang}
           recipe={selectedRecipe}
           hasVerifiedConstraints={hasVerifiedConstraints || (res?.active_allergens.length ?? 0) > 0}
           isSaved={savedRecipeIds.has(selectedRecipe.recipe_id)}
@@ -2110,14 +2172,17 @@ function formatSourceTag(tag: string): string {
 }
 
 function BarcodePanel({
+  lang = "ar",
   token,
   onAddToInventory,
   onAddShoppingNeeds,
 }: {
+  lang?: Lang;
   token: string | null;
   onAddToInventory: (product: Product, barcode: string) => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
 }) {
+  const isEn = lang === "en";
   const [ean, setEan] = useState("");
   const [res, setRes] = useState<BarcodeResult | null>(null);
   const [recordedPrice, setRecordedPrice] = useState<ProductPrice | null>(null);
@@ -2260,8 +2325,12 @@ function BarcodePanel({
       <section className="fw-card space-y-5 p-5 sm:p-7">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-2xl font-extrabold text-ink">الباركود</h2>
-            <p className="text-sm text-muted">امسح العبوة أو أدخل رقمها لعرض المكونات وتصريحات الحساسية.</p>
+            <h2 className="text-2xl font-extrabold text-ink">{isEn ? "Barcode" : "الباركود"}</h2>
+            <p className="text-sm text-muted">
+              {isEn
+                ? "Scan a package or enter its EAN to check ingredients & allergens."
+                : "امسح العبوة أو أدخل رقمها لعرض المكونات وتصريحات الحساسية."}
+            </p>
           </div>
           <button
             type="button"
@@ -2273,7 +2342,9 @@ function BarcodePanel({
             className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-brand bg-brand-soft/60 px-4 text-sm font-bold text-brand hover:bg-brand hover:text-white"
           >
             <CameraIcon className="h-4.5 w-4.5" />
-            <span>{cameraOpen ? "إيقاف الكاميرا" : "مسح بالكاميرا"}</span>
+            <span>
+              {cameraOpen ? (isEn ? "Stop camera" : "إيقاف الكاميرا") : isEn ? "Scan with camera" : "مسح بالكاميرا"}
+            </span>
           </button>
         </div>
 
@@ -2574,22 +2645,30 @@ function freshnessBarPercent(batch: InventoryBatch): { pct: number; colorClass: 
 }
 
 function InventoryPanel({
+  lang = "ar",
   token,
   householdId,
+  refreshKey = 0,
   barcodePrefill,
   onConsumePrefill,
   onOpenAccountSetup,
   onAddShoppingNeeds,
   onCookWithIngredient,
+  onBuyInStore,
 }: {
+  lang?: Lang;
   token: string | null;
   householdId: string | null;
+  refreshKey?: number;
   barcodePrefill: BarcodeInventoryPrefill | null;
   onConsumePrefill: () => void;
   onOpenAccountSetup: () => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
   onCookWithIngredient: (ingredientNameAr: string) => void;
+  onBuyInStore?: (itemName: string) => void;
 }) {
+  const t = COPY[lang];
+  const isEn = lang === "en";
   const [batches, setBatches] = useState<InventoryBatch[]>([]);
   const [ingredientNames, setIngredientNames] = useState<Record<string, string>>({});
   const [loadState, setLoadState] = useState<HouseholdLoadState>("idle");
@@ -2684,7 +2763,7 @@ function InventoryPanel({
     return () => {
       cancelled = true;
     };
-  }, [householdId, token]);
+  }, [householdId, token, refreshKey]);
 
   const searchIngredients = async (event: FormEvent) => {
     event.preventDefault();
@@ -2891,8 +2970,8 @@ function InventoryPanel({
 
       <section className="fw-card space-y-5 p-5 sm:p-7">
         <div className="space-y-1">
-          <h2 className="text-2xl font-extrabold text-ink">مخزوني</h2>
-          <p className="text-sm text-muted">اختر مكوّنًا وحدد الكمية ومكان التخزين.</p>
+          <h2 className="text-2xl font-extrabold text-ink">{t.inventoryTitle}</h2>
+          <p className="text-sm text-muted">{t.inventorySubtitle}</p>
         </div>
 
         {linkedScan?.product && (
@@ -3103,7 +3182,7 @@ function InventoryPanel({
                     storageFilter === loc ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                   }`}
                 >
-                  {STORAGE_LABELS[loc]} ({count})
+                  {getStorageLabel(loc, lang)} ({count})
                 </button>
               );
             })}
@@ -3141,7 +3220,7 @@ function InventoryPanel({
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <span className="text-xs font-semibold text-muted">
-                        {STORAGE_LABELS[batch.storage_location]}
+                        {getStorageLabel(batch.storage_location, lang)}
                       </span>
                       <h3 className="text-lg font-extrabold text-ink">{itemName}</h3>
                       <p className="mt-0.5 text-sm font-bold text-brand">
@@ -3157,7 +3236,7 @@ function InventoryPanel({
                             : "bg-brand-soft text-brand"
                       }`}
                     >
-                      {EXPIRY_LABELS[batch.derived_expiry_status]}
+                      {getExpiryLabel(batch.derived_expiry_status, lang)}
                     </span>
                   </div>
 
@@ -3315,25 +3394,40 @@ function InventoryPanel({
         {emptyBatches.length > 0 && (
           <details className="fw-card p-4 text-sm">
             <summary className="cursor-pointer font-bold text-muted">
-              عبوات مستهلكة بالكامل ({emptyBatches.length})
+              {isEn ? `Finished packages (${emptyBatches.length})` : `عبوات مستهلكة بالكامل (${emptyBatches.length})`}
             </summary>
             <ul className="mt-3 space-y-2 text-xs text-muted">
               {emptyBatches.map((batch) => {
-                const itemName = batch.ingredient_name_ar ?? ingredientNames[batch.ingredient_id] ?? "مكوّن";
+                const itemName = pickLocalized(
+                  lang,
+                  batch.ingredient_name_ar ?? ingredientNames[batch.ingredient_id],
+                  batch.ingredient_name_en,
+                ) || (isEn ? "Ingredient" : "مكوّن");
                 return (
-                  <li key={batch.id} className="flex items-center justify-between rounded-xl bg-canvas px-4 py-2.5">
-                    <span>{itemName} (0 {UNIT_LABELS[batch.canonical_unit]})</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAddShoppingNeeds([
-                          { name_ar: itemName, quantity: "1", unit_label: "عبوة", source: "pantry" },
-                        ])
-                      }
-                      className="font-bold text-brand hover:underline"
-                    >
-                      + أعد الشراء
-                    </button>
+                  <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas px-4 py-2.5">
+                    <span>{itemName} (0 {getUnitLabel(batch.canonical_unit, lang)})</span>
+                    <div className="flex items-center gap-3">
+                      {onBuyInStore && (
+                        <button
+                          type="button"
+                          onClick={() => onBuyInStore(itemName)}
+                          className="font-bold text-safe hover:underline"
+                        >
+                          {t.shopInStore}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddShoppingNeeds([
+                            { name_ar: itemName, quantity: "1", unit_label: isEn ? "pack" : "عبوة", source: "pantry" },
+                          ])
+                        }
+                        className="font-bold text-brand hover:underline"
+                      >
+                        {isEn ? "+ Add to Shopping" : "+ أعد الشراء"}
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -3351,7 +3445,25 @@ export default function App() {
   const warm = useBackendWarmup();
   const [tab, setTab] = useState<Tab>("copilot");
   const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
+  const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [storeCartCount, setStoreCartCount] = useState(0);
+  const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
+  const [autoSyncShoppingToPantry, setAutoSyncShoppingToPantry] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("foodwise_autosync_shopping_pantry_v1");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("foodwise_autosync_shopping_pantry_v1", String(autoSyncShoppingToPantry));
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [autoSyncShoppingToPantry]);
 
   useEffect(() => {
     applyDocumentLang(lang);
@@ -3359,6 +3471,7 @@ export default function App() {
   }, [lang]);
 
   const [session, setSession] = useState<Session | null>(null);
+  const token = session?.access_token ?? null;
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
   const [household, setHousehold] = useState<Household | null>(null);
@@ -3423,15 +3536,139 @@ export default function App() {
     [householdId],
   );
 
+  const showReactionToast = useCallback((text: string) => {
+    setReactionToast(text);
+    window.setTimeout(() => {
+      setReactionToast((cur) => (cur === text ? null : cur));
+    }, 3200);
+  }, []);
+
+  const syncShoppingItemToPantry = useCallback(
+    async (item: ShoppingNeedItem) => {
+      if (!token || !householdId || item.synced_to_pantry) return;
+      const converted = mapShoppingUnitToCanonical(item.unit_label, item.quantity);
+      if (!converted) {
+        showReactionToast(
+          lang === "en"
+            ? `Open Pantry to confirm unit for "${item.name_ar}".`
+            : `افتح «مخزوني» لتحديد وحدة «${item.name_ar}» يدويًا.`,
+        );
+        return;
+      }
+
+      try {
+        let candidates = await api.ingredients(item.name_ar, 5);
+        if (candidates.length === 0) {
+          const firstWord = item.name_ar.trim().split(/\s+/)[0];
+          if (firstWord && firstWord !== item.name_ar.trim()) {
+            candidates = await api.ingredients(firstWord, 5);
+          }
+        }
+        const match = candidates[0];
+        if (!match) {
+          showReactionToast(
+            lang === "en"
+              ? `No exact ingredient match for "${item.name_ar}". Move manually in Pantry.`
+              : `لم أجد مطابقة دقيقة لـ «${item.name_ar}»؛ انقله من زر «نقل لمخزوني».`,
+          );
+          return;
+        }
+        if (match.canonical_unit !== converted.unit && match.canonical_unit !== "pcs") {
+          showReactionToast(
+            lang === "en"
+              ? `Unit mismatch for "${item.name_ar}" (${match.canonical_unit}). Confirm manually in Pantry.`
+              : `وحدة «${item.name_ar}» مختلفة عن المخزون (${getUnitLabel(match.canonical_unit, lang)}). أكّدها يدويًا.`,
+          );
+          return;
+        }
+
+        const finalUnit = match.canonical_unit;
+        const finalQty = finalUnit === "pcs" && converted.unit !== "pcs" ? "1.000" : converted.qty;
+        await api.addInventoryBatch(
+          householdId,
+          {
+            ingredient_id: match.id,
+            quantity: finalQty,
+            unit: finalUnit,
+            purchased_at: todayCairoIso(),
+            expires_at: null,
+            storage_location: match.default_storage,
+            identity_confidence: "manual",
+            verification_status: "unverified",
+            source: "manual",
+          },
+          token,
+        );
+        setShoppingItems((current) => {
+          const next = current.map((entry) =>
+            entry.id === item.id ? { ...entry, synced_to_pantry: true } : entry,
+          );
+          saveShoppingNeeds(householdId, next);
+          return next;
+        });
+        setInventoryRefreshKey((k) => k + 1);
+        showReactionToast(
+          lang === "en"
+            ? `Added "${pickLocalized(lang, match.name_ar, match.name_en)}" to your Pantry automatically.`
+            : `تمت إضافة «${match.name_ar}» لمخزونك تلقائيًا.`,
+        );
+      } catch {
+        showReactionToast(
+          lang === "en"
+            ? `Could not auto-add "${item.name_ar}" to Pantry right now.`
+            : `تعذر إضافة «${item.name_ar}» للمخزون تلقائيًا الآن.`,
+        );
+      }
+    },
+    [householdId, lang, showReactionToast, token],
+  );
+
   const toggleShoppingChecked = useCallback(
     (id: string) => {
+      let newlyBought: ShoppingNeedItem | null = null;
       setShoppingItems((current) => {
-        const next = current.map((item) => (item.id === id ? { ...item, checked: !item.checked } : item));
+        const next = current.map((item) => {
+          if (item.id !== id) return item;
+          const nextChecked = !item.checked;
+          if (nextChecked && !item.synced_to_pantry) {
+            newlyBought = { ...item, checked: true };
+          }
+          return { ...item, checked: nextChecked };
+        });
         saveShoppingNeeds(householdId, next);
         return next;
       });
+      if (newlyBought && autoSyncShoppingToPantry && token && householdId) {
+        void syncShoppingItemToPantry(newlyBought);
+      }
     },
-    [householdId],
+    [autoSyncShoppingToPantry, householdId, syncShoppingItemToPantry, token],
+  );
+
+  const handleOrderPlaced = useCallback(
+    (orderedNames: string[]) => {
+      const normalized = orderedNames.map((n) => n.trim().toLowerCase()).filter(Boolean);
+      if (normalized.length === 0) return;
+      setShoppingItems((current) => {
+        let changed = false;
+        const next = current.map((item) => {
+          if (item.checked) return item;
+          const key = item.name_ar.trim().toLowerCase();
+          const matched = normalized.some((name) => name.includes(key) || key.includes(name));
+          if (!matched) return item;
+          changed = true;
+          return { ...item, checked: true };
+        });
+        if (changed) saveShoppingNeeds(householdId, next);
+        return changed ? next : current;
+      });
+      showReactionToast(
+        lang === "en"
+          ? "Order confirmed! Matching items updated in your Shopping List."
+          : "تم تأكيد طلبك وتحديث الأصناف المطابقة في قائمة مشترياتك.",
+      );
+    },
+    [householdId, lang, showReactionToast],
   );
 
   const removeShoppingItem = useCallback(
@@ -3522,7 +3759,6 @@ export default function App() {
     return () => data.subscription.unsubscribe();
   }, []);
 
-  const token = session?.access_token ?? null;
   useEffect(() => {
     let cancelled = false;
     if (!token) {
@@ -3656,13 +3892,6 @@ export default function App() {
       setSetupBusy(false);
     }
   };
-
-  const showReactionToast = useCallback((text: string) => {
-    setReactionToast(text);
-    window.setTimeout(() => {
-      setReactionToast((cur) => (cur === text ? null : cur));
-    }, 2800);
-  }, []);
 
   const handleToggleSaveRecipe = useCallback(
     (recipeId: string) => {
@@ -3807,9 +4036,10 @@ export default function App() {
           if (!c.member_profile_id) return true;
           return activeMemberProfiles.some((m) => m.id === c.member_profile_id);
         })
-        .map((c) => ALLERGEN_LABELS[c.allergen_code]),
+        .map((c) => getAllergenLabel(c.allergen_code, lang)),
     ),
   );
+  const localizedAllergenLabels = ALLERGEN_LABELS_BY_LANG[lang];
   const hasVerifiedConstraints = activeAllergens.length > 0;
   const savedRecipeSet = new Set(reactionState.savedIds);
   const dislikedRecipeSet = new Set(reactionState.dislikedIds);
@@ -3817,9 +4047,10 @@ export default function App() {
   const mealScopeBarNode =
     token && householdId && activeMemberProfiles.length > 0 ? (
       <MealScopeBar
+        lang={lang}
         activeMembers={activeMemberProfiles}
         constraints={constraints}
-        allergenLabels={ALLERGEN_LABELS}
+        allergenLabels={localizedAllergenLabels}
         targetScope={mealTargetScope}
         selectedMemberIds={selectedMealMemberIds}
         onSelectWhole={() => {
@@ -3875,6 +4106,22 @@ export default function App() {
             </div>
           </div>
           <div className="flex w-full items-center gap-2 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setTab("store");
+                setCartDrawerOpen(true);
+              }}
+              aria-label={t.viewCart}
+              className="relative inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-white/40 bg-white/15 px-3.5 text-xs font-extrabold text-white backdrop-blur-xs hover:bg-white/25"
+            >
+              <ShoppingBagIcon className="h-4.5 w-4.5" />
+              {storeCartCount > 0 && (
+                <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-brand">
+                  {storeCartCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={toggleLang}
@@ -3955,19 +4202,21 @@ export default function App() {
             <>
               <span className="inline-flex items-center gap-1.5 font-bold text-safe">
                 <ShieldCheckIcon className="h-4 w-4 shrink-0" />
-                <span>أسرة {householdName || "البيت"} · الحساسية المحمية: {activeAllergens.join("، ")}</span>
+                <span>
+                  {t.householdProtectedPrefix} {householdName || (lang === "en" ? "Home" : "البيت")} · {t.allergensProtected} {activeAllergens.join(lang === "en" ? ", " : "، ")}
+                </span>
               </span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-safe hover:underline">
-                تعديل
+                {t.edit}
               </button>
             </>
           ) : (
             <>
               <span className="font-medium text-ink">
-                أسرة {householdName || "البيت"} · لا توجد قيود حساسية مسجلة
+                {t.householdProtectedPrefix} {householdName || (lang === "en" ? "Home" : "البيت")} · {t.noAllergensSaved}
               </span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
-                إضافة حساسية
+                {t.addAllergen}
               </button>
             </>
           )}
@@ -3978,6 +4227,7 @@ export default function App() {
         {tab === "account" && (
           <div className="fw-enter space-y-6">
             <AuthBox
+              lang={lang}
               session={session}
               isPasswordRecovery={isPasswordRecovery}
               authBanner={authBanner}
@@ -3988,26 +4238,54 @@ export default function App() {
               }}
             />
 
+            {token && householdId && (
+              <section className="fw-card mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 p-5 sm:px-8">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-soft text-brand">
+                    <ShoppingBagIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-ink">{t.myOrders}</h2>
+                    <p className="text-xs text-muted">
+                      {lang === "en" ? "Track orders and add received items to your Pantry." : "تابع طلباتك وأضف المشتريات المستلمة إلى مخزونك."}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoreInitialView("orders");
+                    setTab("store");
+                  }}
+                  className="min-h-10 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
+                >
+                  {lang === "en" ? "Open My Orders" : "عرض طلباتي"}
+                </button>
+              </section>
+            )}
+
             {token && profile && (
               <section className="fw-card mx-auto w-full max-w-2xl space-y-4 p-6 sm:p-8">
                 <div className="space-y-1">
-                  <h2 className="text-xl font-extrabold">بياناتك الشخصية</h2>
-                  <p className="text-sm text-muted">حدّث اسمك ورقم هاتفك لتخصيص تجربة أسرتك.</p>
+                  <h2 className="text-xl font-extrabold">{lang === "en" ? "Personal Details" : "بياناتك الشخصية"}</h2>
+                  <p className="text-sm text-muted">
+                    {lang === "en" ? "Update your name and phone number." : "حدّث اسمك ورقم هاتفك لتخصيص تجربة أسرتك."}
+                  </p>
                 </div>
                 <form onSubmit={saveProfileDetails} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <label htmlFor="profile-name" className="block text-sm font-bold">الاسم الكامل</label>
+                    <label htmlFor="profile-name" className="block text-sm font-bold">{lang === "en" ? "Full name" : "الاسم الكامل"}</label>
                     <input
                       id="profile-name"
                       maxLength={150}
                       className="min-h-12 w-full rounded-xl border bg-white px-4"
-                      placeholder="اسمك"
+                      placeholder={lang === "en" ? "Your name" : "اسمك"}
                       value={profileNameInput}
                       onChange={(e) => setProfileNameInput(e.target.value)}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label htmlFor="profile-phone" className="block text-sm font-bold">رقم الموبايل (اختياري)</label>
+                    <label htmlFor="profile-phone" className="block text-sm font-bold">{lang === "en" ? "Mobile phone (optional)" : "رقم الموبايل (اختياري)"}</label>
                     <input
                       id="profile-phone"
                       dir="ltr"
@@ -4023,7 +4301,7 @@ export default function App() {
                     disabled={profileBusy}
                     className="min-h-12 rounded-xl bg-brand font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50 sm:col-span-2"
                   >
-                    {profileBusy ? "جاري الحفظ…" : "حفظ البيانات الشخصية"}
+                    {profileBusy ? (lang === "en" ? "Saving..." : "جاري الحفظ…") : lang === "en" ? "Save profile" : "حفظ البيانات الشخصية"}
                   </button>
                 </form>
               </section>
@@ -4075,11 +4353,12 @@ export default function App() {
 
             {token && householdLoadState === "ready" && household && (
               <FamilyHubPanel
+                lang={lang}
                 token={token}
                 household={household}
                 memberProfiles={memberProfiles}
                 constraints={constraints}
-                allergenLabels={ALLERGEN_LABELS}
+                allergenLabels={localizedAllergenLabels}
                 allergenCodes={ALLERGEN_CODES}
                 onHouseholdUpdated={(updated) => {
                   setHousehold(updated);
@@ -4127,9 +4406,23 @@ export default function App() {
             token={token}
             householdId={householdId}
             initialQuery={storeSeedQuery}
+            initialView={storeInitialView}
             onConsumeInitialQuery={() => setStoreSeedQuery(null)}
+            onConsumeInitialView={() => setStoreInitialView(null)}
+            cartDrawerOpen={cartDrawerOpen}
+            onOpenCartDrawer={() => setCartDrawerOpen(true)}
+            onCloseCartDrawer={() => setCartDrawerOpen(false)}
             onCartCountChange={setStoreCartCount}
             onOpenAccount={() => setTab("account")}
+            onOrderPlaced={handleOrderPlaced}
+            onInventorySynced={(addedCount) => {
+              setInventoryRefreshKey((k) => k + 1);
+              showReactionToast(
+                lang === "en"
+                  ? `Synced ${addedCount} item(s) from your order into Pantry!`
+                  : `تمت إضافة ${addedCount} أصناف من طلبك إلى مخزونك!`,
+              );
+            }}
           />
         )}
         {tab === "search" && (
@@ -4162,6 +4455,8 @@ export default function App() {
             items={shoppingItems}
             householdName={householdName}
             guestDraftCount={guestDraftCount}
+            autoSyncToPantry={autoSyncShoppingToPantry}
+            onToggleAutoSync={setAutoSyncShoppingToPantry}
             onMergeGuestDraft={mergeGuestShoppingDraft}
             onAddItems={addShoppingNeeds}
             onToggleChecked={toggleShoppingChecked}
@@ -4176,12 +4471,14 @@ export default function App() {
             }}
             onShopInStore={(itemName) => {
               setStoreSeedQuery(itemName);
+              setStoreInitialView("catalog");
               setTab("store");
             }}
           />
         )}
         {tab === "barcode" && (
           <BarcodePanel
+            lang={lang}
             token={token}
             onAddToInventory={(product, barcode) => {
               setBarcodePrefill({ product, barcode });
@@ -4192,8 +4489,10 @@ export default function App() {
         )}
         {tab === "inventory" && (
           <InventoryPanel
+            lang={lang}
             token={token}
             householdId={householdId}
+            refreshKey={inventoryRefreshKey}
             barcodePrefill={barcodePrefill}
             onConsumePrefill={() => setBarcodePrefill(null)}
             onOpenAccountSetup={() => setTab("account")}
@@ -4202,12 +4501,17 @@ export default function App() {
               setRecipeSeedQuery(ingredientNameAr);
               setTab("search");
             }}
+            onBuyInStore={(itemName) => {
+              setStoreSeedQuery(itemName);
+              setStoreInitialView("catalog");
+              setTab("store");
+            }}
           />
         )}
       </main>
 
       <footer className="pt-4 pb-2 text-center text-xs font-medium text-muted sm:text-sm">
-        Created by Mostafa Eltaweel · FoodWise AI
+        {t.footer}
       </footer>
     </div>
   );

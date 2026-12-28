@@ -14,8 +14,10 @@ from app.main import create_app, get_db_pool
 from app.schemas import CartItemUpsert, CheckoutCreate
 from app.services.commerce import (
     CartEmptyError,
+    CommerceError,
     OfferOutOfStockError,
     checkout_open_cart,
+    sync_order_to_inventory,
     upsert_cart_item,
 )
 
@@ -220,3 +222,162 @@ def test_checkout_empty_cart_raises() -> None:
             store_id=uuid4(),
             payload=CheckoutCreate(address_id=uuid4(), payment_method="cod"),
         )
+
+
+def test_sync_order_to_inventory_happy_path_decimal_pack_qty() -> None:
+    user_id = uuid4()
+    hh_id = uuid4()
+    order_id = uuid4()
+    product_id = uuid4()
+    ingredient_id = uuid4()
+    batch_id = uuid4()
+    now = _now()
+
+    conn = MagicMock()
+
+    def fake_execute(sql: str, params=None):
+        res = MagicMock()
+        if "FROM public.orders" in sql:
+            res.fetchone.return_value = {"id": order_id, "status": "confirmed"}
+        elif "FROM public.order_inventory_syncs" in sql:
+            res.fetchone.return_value = None
+        elif "FROM public.v_customer_order_items" in sql:
+            res.fetchall.return_value = [
+                {
+                    "product_id": product_id,
+                    "qty": 2,
+                    "name_ar": "لبن جهينة",
+                    "name_en": "Juhayna full cream milk",
+                    "pack_size_value": Decimal("1000.00"),
+                    "pack_size_unit": "ml",
+                    "ingredient_id": ingredient_id,
+                }
+            ]
+        elif "FROM public.ingredients" in sql:
+            res.fetchone.return_value = {
+                "id": ingredient_id,
+                "canonical_unit": "ml",
+                "default_storage": "fridge",
+                "name_ar": "حليب كامل الدسم",
+                "name_en": "Whole Milk",
+            }
+        elif "INSERT INTO public.order_inventory_syncs" in sql:
+            res.fetchone.return_value = {"order_id": order_id}
+        elif "INSERT INTO public.user_inventory" in sql:
+            # 1000.00 * 2 = 2000.000 ml, expires_at stays NULL (derived unknown)
+            assert params[3] == Decimal("2000.000")
+            assert params[4] == "ml"
+            res.fetchone.return_value = {"id": batch_id}
+        elif "FROM public.v_user_inventory_status" in sql:
+            res.fetchone.return_value = {
+                "id": batch_id,
+                "household_id": hh_id,
+                "ingredient_id": ingredient_id,
+                "ingredient_name_ar": "حليب كامل الدسم",
+                "ingredient_name_en": "Whole Milk",
+                "product_id": product_id,
+                "quantity": Decimal("2000.000"),
+                "unit": "ml",
+                "canonical_qty": Decimal("2000.000"),
+                "canonical_unit": "ml",
+                "purchased_at": now.date(),
+                "expires_at": None,
+                "storage_location": "fridge",
+                "opened_at": None,
+                "is_opened": False,
+                "identity_confidence": "confirmed",
+                "verification_status": "unverified",
+                "source": "store_order",
+                "derived_expiry_status": "unknown",
+                "days_until_expiry": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+        return res
+
+    conn.execute.side_effect = fake_execute
+    out = sync_order_to_inventory(
+        conn,
+        actor_user_id=user_id,
+        household_id=hh_id,
+        order_id=order_id,
+    )
+    assert out.already_synced is False
+    assert len(out.added_batches) == 1
+    assert out.added_batches[0].canonical_qty == Decimal("2000.000")
+    assert out.added_batches[0].derived_expiry_status == "unknown"
+    assert out.added_batches[0].source == "store_order"
+    assert out.skipped_items == []
+
+
+def test_sync_order_to_inventory_idempotent_repeat() -> None:
+    order_id = uuid4()
+    conn = MagicMock()
+
+    def fake_execute(sql: str, params=None):
+        res = MagicMock()
+        if "FROM public.orders" in sql:
+            res.fetchone.return_value = {"id": order_id, "status": "confirmed"}
+        elif "FROM public.order_inventory_syncs" in sql:
+            res.fetchone.return_value = {"order_id": order_id}
+        return res
+
+    conn.execute.side_effect = fake_execute
+    out = sync_order_to_inventory(
+        conn,
+        actor_user_id=uuid4(),
+        household_id=uuid4(),
+        order_id=order_id,
+    )
+    assert out.already_synced is True
+    assert out.added_batches == []
+
+
+def test_sync_order_to_inventory_rejects_cancelled_order() -> None:
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = {"id": uuid4(), "status": "cancelled"}
+    with pytest.raises(CommerceError):
+        sync_order_to_inventory(
+            conn,
+            actor_user_id=uuid4(),
+            household_id=uuid4(),
+            order_id=uuid4(),
+        )
+
+
+def test_sync_order_to_inventory_skips_unmatched_product() -> None:
+    order_id = uuid4()
+    conn = MagicMock()
+
+    def fake_execute(sql: str, params=None):
+        res = MagicMock()
+        if "FROM public.orders" in sql:
+            res.fetchone.return_value = {"id": order_id, "status": "pending"}
+        elif "FROM public.order_inventory_syncs" in sql:
+            res.fetchone.return_value = None
+        elif "FROM public.v_customer_order_items" in sql:
+            res.fetchall.return_value = [
+                {
+                    "product_id": uuid4(),
+                    "qty": 1,
+                    "name_ar": "منتج خاص غير مرتبط",
+                    "name_en": "Unknown Mystery Item",
+                    "pack_size_value": Decimal("1.00"),
+                    "pack_size_unit": "pcs",
+                    "ingredient_id": None,
+                }
+            ]
+        elif "FROM public.ingredients" in sql:
+            res.fetchone.return_value = None
+        return res
+
+    conn.execute.side_effect = fake_execute
+    out = sync_order_to_inventory(
+        conn,
+        actor_user_id=uuid4(),
+        household_id=uuid4(),
+        order_id=order_id,
+    )
+    assert out.already_synced is False
+    assert out.added_batches == []
+    assert out.skipped_items == ["منتج خاص غير مرتبط"]

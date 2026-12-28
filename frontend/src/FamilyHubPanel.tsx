@@ -9,6 +9,7 @@ import {
   type HouseholdMemberProfile,
   type MemberProfileStatus,
 } from "./lib/api";
+import { type Lang } from "./lib/i18n";
 import {
   CloseIcon,
   EditIcon,
@@ -26,6 +27,14 @@ export const AGE_GROUP_LABELS: Record<AgeGroup, string> = {
   senior: "كبير سن (60+)",
 };
 
+const AGE_GROUP_LABELS_EN: Record<AgeGroup, string> = {
+  infant: "Infant (under 2)",
+  child: "Child (2 – 12)",
+  teen: "Teen (13 – 17)",
+  adult: "Adult (18 – 59)",
+  senior: "Senior (60+)",
+};
+
 export const AGE_GROUP_SHORT: Record<AgeGroup, string> = {
   infant: "رضيع",
   child: "طفل",
@@ -34,11 +43,27 @@ export const AGE_GROUP_SHORT: Record<AgeGroup, string> = {
   senior: "كبير سن",
 };
 
-const STATUS_LABELS: Record<MemberProfileStatus, string> = {
-  active: "نشط",
-  away: "غير موجود مؤقتًا",
-  moved_out: "انتقل من المنزل",
-  passed_away: "رحمه الله (مؤرشف)",
+const AGE_GROUP_SHORT_EN: Record<AgeGroup, string> = {
+  infant: "Infant",
+  child: "Child",
+  teen: "Teen",
+  adult: "Adult",
+  senior: "Senior",
+};
+
+const STATUS_LABELS: Record<Lang, Record<MemberProfileStatus, string>> = {
+  ar: {
+    active: "نشط",
+    away: "غير موجود مؤقتًا",
+    moved_out: "انتقل من المنزل",
+    passed_away: "رحمه الله (مؤرشف)",
+  },
+  en: {
+    active: "Active",
+    away: "Temporarily away",
+    moved_out: "Moved out",
+    passed_away: "Archived (memorial)",
+  },
 };
 
 const AVATAR_COLORS = [
@@ -50,16 +75,25 @@ const AVATAR_COLORS = [
   "#db2777",
 ];
 
-function formatFeedbackError(error: unknown, fallback: string): string {
+function formatFeedbackError(error: unknown, fallback: string, lang: Lang): string {
   if (error instanceof ApiError) {
-    if (error.status === 403) return "هذه العملية متاحة لمالك الأسرة فقط.";
-    if (error.status === 409) return "هذا العنصر مسجّل بالفعل.";
-    if (error.status === 422) return "راجع البيانات المدخلة وحاول مرة أخرى.";
+    if (error.status === 403) {
+      return lang === "ar"
+        ? "هذه العملية متاحة لمالك الأسرة فقط."
+        : "Only the household owner can perform this action.";
+    }
+    if (error.status === 409) {
+      return lang === "ar" ? "هذا العنصر مسجّل بالفعل." : "This item already exists.";
+    }
+    if (error.status === 422) {
+      return lang === "ar" ? "راجع البيانات المدخلة وحاول مرة أخرى." : "Please check your inputs and try again.";
+    }
   }
   return fallback;
 }
 
 export function FamilyHubPanel({
+  lang = "ar",
   token,
   household,
   memberProfiles,
@@ -70,6 +104,7 @@ export function FamilyHubPanel({
   onMembersChanged,
   onConstraintsChanged,
 }: {
+  lang?: Lang;
   token: string;
   household: Household;
   memberProfiles: HouseholdMemberProfile[];
@@ -80,6 +115,10 @@ export function FamilyHubPanel({
   onMembersChanged: (allMembers: HouseholdMemberProfile[]) => void;
   onConstraintsChanged: (next: DietaryConstraint[]) => void;
 }) {
+  const isEn = lang === "en";
+  const ageLabels = isEn ? AGE_GROUP_LABELS_EN : AGE_GROUP_LABELS;
+  const ageShort = isEn ? AGE_GROUP_SHORT_EN : AGE_GROUP_SHORT;
+
   const [hhName, setHhName] = useState(household.name);
   const [hhSize, setHhSize] = useState(household.household_size);
   const [hhBudget, setHhBudget] = useState(household.default_budget_egp ?? "");
@@ -129,9 +168,15 @@ export function FamilyHubPanel({
         token,
       );
       onHouseholdUpdated(updated);
-      setFeedback({ tone: "ok", text: "تم تحديث بيانات الأسرة بنجاح." });
+      setFeedback({
+        tone: "ok",
+        text: isEn ? "Household details updated." : "تم تحديث بيانات الأسرة بنجاح.",
+      });
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر تحديث بيانات الأسرة الآن.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not update household right now." : "تعذر تحديث بيانات الأسرة الآن.", lang),
+      });
     } finally {
       setHhBusy(false);
     }
@@ -156,14 +201,11 @@ export function FamilyHubPanel({
       const nextMembers = [...memberProfiles, created];
       onMembersChanged(nextMembers);
 
-      // Sync household_size cleanly if active members count exceeds it
       const nextActiveCount = nextMembers.filter((m) => m.status === "active").length;
       if (nextActiveCount > household.household_size) {
-        const updatedHh = await api.updateHousehold(
-          household.id,
-          { household_size: nextActiveCount },
-          token,
-        ).catch(() => null);
+        const updatedHh = await api
+          .updateHousehold(household.id, { household_size: nextActiveCount }, token)
+          .catch(() => null);
         if (updatedHh) onHouseholdUpdated(updatedHh);
       }
 
@@ -171,17 +213,25 @@ export function FamilyHubPanel({
         setFeedback({
           tone: "ok",
           celebrate: true,
-          text: `ألف مبروك! تمت إضافة ${created.display_name} إلى أسرتكم.`,
+          text: isEn
+            ? `Congratulations! ${created.display_name} has joined your household.`
+            : `ألف مبروك! تمت إضافة ${created.display_name} إلى أسرتكم.`,
         });
       } else {
-        setFeedback({ tone: "ok", text: `تمت إضافة ${created.display_name} إلى أفراد الأسرة.` });
+        setFeedback({
+          tone: "ok",
+          text: isEn ? `Added ${created.display_name} to your household.` : `تمت إضافة ${created.display_name} إلى أفراد الأسرة.`,
+        });
       }
       setNewName("");
       setNewBirthYear("");
       setNewAgeGroup("adult");
-      setNewColor(AVATAR_COLORS[(nextMembers.length) % AVATAR_COLORS.length]);
+      setNewColor(AVATAR_COLORS[nextMembers.length % AVATAR_COLORS.length]);
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر إضافة الفرد الآن.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not add member right now." : "تعذر إضافة الفرد الآن.", lang),
+      });
     } finally {
       setMemberBusy(false);
     }
@@ -212,9 +262,15 @@ export function FamilyHubPanel({
       );
       onMembersChanged(memberProfiles.map((m) => (m.id === updated.id ? updated : m)));
       setEditingMemberId(null);
-      setFeedback({ tone: "ok", text: `تم تحديث بيانات ${updated.display_name}.` });
+      setFeedback({
+        tone: "ok",
+        text: isEn ? `Updated ${updated.display_name}.` : `تم تحديث بيانات ${updated.display_name}.`,
+      });
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر تحديث بيانات الفرد.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not update member." : "تعذر تحديث بيانات الفرد.", lang),
+      });
     } finally {
       setMemberBusy(false);
     }
@@ -225,21 +281,42 @@ export function FamilyHubPanel({
     setFeedback(null);
     try {
       const updated = await api.updateMemberProfile(household.id, member.id, { status }, token);
-      const nextMembers = memberProfiles.map((m) => (m.id === updated.id ? updated : m));
-      onMembersChanged(nextMembers);
+      onMembersChanged(memberProfiles.map((m) => (m.id === updated.id ? updated : m)));
 
-      // Keep message dignified and calm for passed_away / moved_out
       if (status === "passed_away") {
-        setFeedback({ tone: "warn", text: "تم تحديث أفراد الأسرة وحفظ السجل بهدوء. رحم الله فقيدكم." });
+        setFeedback({
+          tone: "warn",
+          text: isEn
+            ? "Household updated respectfully and record archived."
+            : "تم تحديث أفراد الأسرة وحفظ السجل بهدوء. رحم الله فقيدكم.",
+        });
       } else if (status === "moved_out") {
-        setFeedback({ tone: "warn", text: `تمت أرشفة ${member.display_name} ضمن المنتقلين من المنزل.` });
+        setFeedback({
+          tone: "warn",
+          text: isEn
+            ? `${member.display_name} archived as moved out.`
+            : `تمت أرشفة ${member.display_name} ضمن المنتقلين من المنزل.`,
+        });
       } else if (status === "away") {
-        setFeedback({ tone: "warn", text: `تم تسجيل ${member.display_name} كغير موجود مؤقتًا.` });
+        setFeedback({
+          tone: "warn",
+          text: isEn
+            ? `${member.display_name} marked as temporarily away.`
+            : `تم تسجيل ${member.display_name} كغير موجود مؤقتًا.`,
+        });
       } else {
-        setFeedback({ tone: "ok", text: `تمت إعادة ${member.display_name} إلى الأسرة النشطة.` });
+        setFeedback({
+          tone: "ok",
+          text: isEn
+            ? `${member.display_name} returned to active members.`
+            : `تمت إعادة ${member.display_name} إلى الأسرة النشطة.`,
+        });
       }
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر تحديث حالة الفرد.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not update member status." : "تعذر تحديث حالة الفرد.", lang),
+      });
     } finally {
       setMemberBusy(false);
     }
@@ -252,9 +329,15 @@ export function FamilyHubPanel({
       await api.deleteMemberProfile(household.id, member.id, token);
       onMembersChanged(memberProfiles.filter((m) => m.id !== member.id));
       onConstraintsChanged(constraints.filter((c) => c.member_profile_id !== member.id));
-      setFeedback({ tone: "ok", text: `تم حذف ${member.display_name} من القائمة.` });
+      setFeedback({
+        tone: "ok",
+        text: isEn ? `Removed ${member.display_name}.` : `تم حذف ${member.display_name} من القائمة.`,
+      });
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر حذف الفرد.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not remove member." : "تعذر حذف الفرد.", lang),
+      });
     } finally {
       setMemberBusy(false);
     }
@@ -275,15 +358,23 @@ export function FamilyHubPanel({
         token,
       );
       onConstraintsChanged([...constraints, created]);
+      const allergenName = allergenLabels[selectedAllergen];
       setFeedback({
         tone: "ok",
         text:
           allergenScope === "whole"
-            ? `تمت إضافة حساسية ${allergenLabels[selectedAllergen]} لكامل الأسرة.`
-            : `تمت إضافة حساسية ${allergenLabels[selectedAllergen]} لـ ${memberById.get(allergenScope)?.display_name ?? "الفرد"} فقط.`,
+            ? isEn
+              ? `Added ${allergenName} allergy for the whole household.`
+              : `تمت إضافة حساسية ${allergenName} لكامل الأسرة.`
+            : isEn
+              ? `Added ${allergenName} allergy for ${memberById.get(allergenScope)?.display_name ?? "member"} only.`
+              : `تمت إضافة حساسية ${allergenName} لـ ${memberById.get(allergenScope)?.display_name ?? "الفرد"} فقط.`,
       });
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر إضافة قيد الحساسية.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not add allergen rule." : "تعذر إضافة قيد الحساسية.", lang),
+      });
     } finally {
       setConstraintBusy(false);
     }
@@ -295,9 +386,15 @@ export function FamilyHubPanel({
     try {
       await api.deleteDietaryConstraint(household.id, constraint.id, token);
       onConstraintsChanged(constraints.filter((c) => c.id !== constraint.id));
-      setFeedback({ tone: "ok", text: "تم حذف قيد الحساسية." });
+      setFeedback({
+        tone: "ok",
+        text: isEn ? "Allergen rule removed." : "تم حذف قيد الحساسية.",
+      });
     } catch (error) {
-      setFeedback({ tone: "danger", text: formatFeedbackError(error, "تعذر حذف قيد الحساسية.") });
+      setFeedback({
+        tone: "danger",
+        text: formatFeedbackError(error, isEn ? "Could not remove allergen rule." : "تعذر حذف قيد الحساسية.", lang),
+      });
     } finally {
       setDeletingConstraintId(null);
     }
@@ -327,15 +424,19 @@ export function FamilyHubPanel({
             <UsersIcon className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-lg font-extrabold">بيانات الأسرة</h2>
-            <p className="text-xs text-muted">عدّل الاسم أو عدد الأفراد أو الميزانية في أي وقت.</p>
+            <h2 className="text-lg font-extrabold">{isEn ? "Household Details" : "بيانات الأسرة"}</h2>
+            <p className="text-xs text-muted">
+              {isEn ? "Update household name, size, or monthly budget anytime." : "عدّل الاسم أو عدد الأفراد أو الميزانية في أي وقت."}
+            </p>
           </div>
         </div>
 
         <form onSubmit={saveHousehold} className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="hh-edit-name" className="block text-xs font-bold">اسم الأسرة</label>
+              <label htmlFor="hh-edit-name" className="block text-xs font-bold">
+                {isEn ? "Household name" : "اسم الأسرة"}
+              </label>
               <input
                 id="hh-edit-name"
                 required
@@ -347,11 +448,13 @@ export function FamilyHubPanel({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="hh-edit-size" className="block text-xs font-bold">عدد أفراد الأسرة</label>
+              <label htmlFor="hh-edit-size" className="block text-xs font-bold">
+                {isEn ? "Household size" : "عدد أفراد الأسرة"}
+              </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  aria-label="تقليل عدد الأفراد"
+                  aria-label={isEn ? "Decrease household size" : "تقليل عدد الأفراد"}
                   onClick={() => setHhSize((cur) => Math.max(1, cur - 1))}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border bg-white text-lg font-bold text-ink hover:border-brand hover:text-brand"
                 >
@@ -369,7 +472,7 @@ export function FamilyHubPanel({
                 />
                 <button
                   type="button"
-                  aria-label="زيادة عدد الأفراد"
+                  aria-label={isEn ? "Increase household size" : "زيادة عدد الأفراد"}
                   onClick={() => setHhSize((cur) => Math.min(50, cur + 1))}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border bg-white text-lg font-bold text-ink hover:border-brand hover:text-brand"
                 >
@@ -381,13 +484,15 @@ export function FamilyHubPanel({
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex-1 space-y-1.5">
-              <label htmlFor="hh-edit-budget" className="block text-xs font-bold">الميزانية الافتراضية (ج.م — اختياري)</label>
+              <label htmlFor="hh-edit-budget" className="block text-xs font-bold">
+                {isEn ? "Default budget (EGP — optional)" : "الميزانية الافتراضية (ج.م — اختياري)"}
+              </label>
               <input
                 id="hh-edit-budget"
                 type="number"
                 min={0}
                 step="10"
-                placeholder="مثال: 3500"
+                placeholder={isEn ? "e.g. 3500" : "مثال: 3500"}
                 className="min-h-11 w-full rounded-xl border bg-white px-3.5 text-sm"
                 value={hhBudget}
                 onChange={(e) => setHhBudget(e.target.value)}
@@ -398,17 +503,23 @@ export function FamilyHubPanel({
               disabled={hhBusy || !hhName.trim()}
               className="min-h-11 rounded-xl bg-brand px-6 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-50"
             >
-              {hhBusy ? "جاري الحفظ..." : "حفظ التعديلات"}
+              {hhBusy ? (isEn ? "Saving..." : "جاري الحفظ...") : isEn ? "Save changes" : "حفظ التعديلات"}
             </button>
           </div>
         </form>
       </section>
 
-      {/* 2. Family Members Roster (Ages, Newborns, Away, Moved Out, Passed Away) */}
+      {/* 2. Family Members Roster */}
       <section className="fw-card space-y-5 p-6 sm:p-7">
         <div className="space-y-1">
-          <h2 className="text-lg font-extrabold">أفراد الأسرة ({activeMembers.length})</h2>
-          <p className="text-xs text-muted">أضف كل فرد بعمره التقريبي لتخصيص الحساسيات والكميات وتنبيهات الرضّع.</p>
+          <h2 className="text-lg font-extrabold">
+            {isEn ? `Household Members (${activeMembers.length})` : `أفراد الأسرة (${activeMembers.length})`}
+          </h2>
+          <p className="text-xs text-muted">
+            {isEn
+              ? "Add each member with age group to tailor allergies, portions, and infant safety notes."
+              : "أضف كل فرد بعمره التقريبي لتخصيص الحساسيات والكميات وتنبيهات الرضّع."}
+          </p>
         </div>
 
         {activeMembers.length > 0 && (
@@ -429,20 +540,20 @@ export function FamilyHubPanel({
                           onChange={(e) => setEditName(e.target.value)}
                         />
                         <select
-                          aria-label="الفئة العمرية"
+                          aria-label={isEn ? "Age group" : "الفئة العمرية"}
                           className="min-h-10 rounded-xl border bg-white px-2.5 text-sm"
                           value={editAgeGroup}
                           onChange={(e) => setEditAgeGroup(e.target.value as AgeGroup)}
                         >
-                          {(Object.keys(AGE_GROUP_LABELS) as AgeGroup[]).map((ag) => (
-                            <option key={ag} value={ag}>{AGE_GROUP_LABELS[ag]}</option>
+                          {(Object.keys(ageLabels) as AgeGroup[]).map((ag) => (
+                            <option key={ag} value={ag}>{ageLabels[ag]}</option>
                           ))}
                         </select>
                         <input
                           type="number"
                           min={1900}
                           max={2026}
-                          placeholder="سنة الميلاد"
+                          placeholder={isEn ? "Birth year" : "سنة الميلاد"}
                           className="min-h-10 rounded-xl border bg-white px-3 text-sm"
                           value={editBirthYear}
                           onChange={(e) => setEditBirthYear(e.target.value)}
@@ -450,10 +561,10 @@ export function FamilyHubPanel({
                       </div>
                       <div className="flex gap-2">
                         <button type="submit" disabled={memberBusy} className="min-h-9 rounded-xl bg-brand px-4 text-xs font-bold text-white">
-                          حفظ
+                          {isEn ? "Save" : "حفظ"}
                         </button>
                         <button type="button" onClick={() => setEditingMemberId(null)} className="min-h-9 rounded-xl border bg-white px-4 text-xs font-bold text-muted">
-                          إلغاء
+                          {isEn ? "Cancel" : "إلغاء"}
                         </button>
                       </div>
                     </form>
@@ -469,19 +580,23 @@ export function FamilyHubPanel({
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-ink">{member.display_name}</span>
-                            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-muted border">
-                              {AGE_GROUP_SHORT[member.age_group]}
-                              {member.derived_age_years !== null ? ` · ${member.derived_age_years} سنة` : ""}
+                            <span className="rounded-full border bg-white px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+                              {ageShort[member.age_group]}
+                              {member.derived_age_years !== null
+                                ? isEn
+                                  ? ` · ${member.derived_age_years}y`
+                                  : ` · ${member.derived_age_years} سنة`
+                                : ""}
                             </span>
                             {memberAllergens.length > 0 && (
                               <span className="rounded-full bg-safe-soft px-2 py-0.5 text-[11px] font-bold text-safe">
-                                {memberAllergens.length} حساسية
+                                {isEn ? `${memberAllergens.length} allergy` : `${memberAllergens.length} حساسية`}
                               </span>
                             )}
                           </div>
                           {member.age_group === "infant" && (
                             <p className="mt-0.5 text-[11px] font-medium text-brand">
-                              تنبيه تلقائي: مراعاة سلامة طعام الرضّع
+                              {isEn ? "Auto-guard: infant feeding safety enabled" : "تنبيه تلقائي: مراعاة سلامة طعام الرضّع"}
                             </p>
                           )}
                         </div>
@@ -491,7 +606,7 @@ export function FamilyHubPanel({
                         <button
                           type="button"
                           onClick={() => startEditMember(member)}
-                          aria-label={`تعديل ${member.display_name}`}
+                          aria-label={isEn ? `Edit ${member.display_name}` : `تعديل ${member.display_name}`}
                           className="flex h-9 w-9 items-center justify-center rounded-xl border bg-white text-muted hover:border-brand hover:text-brand"
                         >
                           <EditIcon className="h-4 w-4" />
@@ -502,34 +617,34 @@ export function FamilyHubPanel({
                           onClick={() => void changeMemberStatus(member, "away")}
                           className="min-h-9 rounded-xl border bg-white px-3 font-semibold text-muted hover:border-brand hover:text-ink"
                         >
-                          غير موجود اليوم
+                          {isEn ? "Away today" : "غير موجود اليوم"}
                         </button>
                         <details className="relative">
                           <summary className="flex min-h-9 cursor-pointer list-none items-center rounded-xl border bg-white px-2.5 font-bold text-muted hover:text-ink">
-                            المزيد
+                            {isEn ? "More" : "المزيد"}
                           </summary>
-                          <div className="absolute left-0 z-20 mt-1 w-48 space-y-1 rounded-2xl border bg-white p-2 shadow-lg">
+                          <div className={`absolute z-20 mt-1 w-48 space-y-1 rounded-2xl border bg-white p-2 shadow-lg ${isEn ? "right-0" : "left-0"}`}>
                             <button
                               type="button"
                               onClick={() => void changeMemberStatus(member, "moved_out")}
-                              className="block w-full rounded-xl px-3 py-2 text-right text-xs font-semibold text-ink hover:bg-surface-subtle"
+                              className="block w-full rounded-xl px-3 py-2 text-start text-xs font-semibold text-ink hover:bg-surface-subtle"
                             >
-                              انتقل من المنزل
+                              {isEn ? "Moved out" : "انتقل من المنزل"}
                             </button>
                             <button
                               type="button"
                               onClick={() => void changeMemberStatus(member, "passed_away")}
-                              className="block w-full rounded-xl px-3 py-2 text-right text-xs font-semibold text-ink hover:bg-surface-subtle"
+                              className="block w-full rounded-xl px-3 py-2 text-start text-xs font-semibold text-ink hover:bg-surface-subtle"
                             >
-                              أرشفة (وفاة — حفظ السجل)
+                              {isEn ? "Archive (memorial)" : "أرشفة (وفاة — حفظ السجل)"}
                             </button>
                             <button
                               type="button"
                               onClick={() => void removeMemberPermanently(member)}
-                              className="flex w-full items-center gap-1.5 rounded-xl px-3 py-2 text-right text-xs font-semibold text-danger hover:bg-danger-soft"
+                              className="flex w-full items-center gap-1.5 rounded-xl px-3 py-2 text-start text-xs font-semibold text-danger hover:bg-danger-soft"
                             >
                               <TrashIcon className="h-3.5 w-3.5" />
-                              <span>حذف (أُضيف بالخطأ)</span>
+                              <span>{isEn ? "Delete (added by mistake)" : "حذف (أُضيف بالخطأ)"}</span>
                             </button>
                           </div>
                         </details>
@@ -545,13 +660,13 @@ export function FamilyHubPanel({
         <form onSubmit={addMember} className="space-y-3.5 rounded-2xl border border-dashed border-brand/35 bg-brand-soft/35 p-4">
           <div className="flex items-center gap-1.5 text-xs font-bold text-brand">
             <PlusIcon className="h-4 w-4" />
-            <span>إضافة فرد أو مولود جديد</span>
+            <span>{isEn ? "Add member or newborn" : "إضافة فرد أو مولود جديد"}</span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_8rem]">
             <input
               required
               maxLength={80}
-              placeholder="الاسم (مثال: سلمى أو يوسف)"
+              placeholder={isEn ? "Name (e.g. Salma or Youssef)" : "الاسم (مثال: سلمى أو يوسف)"}
               className="min-h-11 rounded-xl border bg-white px-3.5 text-sm"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -560,14 +675,14 @@ export function FamilyHubPanel({
               type="number"
               min={1900}
               max={2026}
-              placeholder="سنة الميلاد"
+              placeholder={isEn ? "Birth year" : "سنة الميلاد"}
               className="min-h-11 rounded-xl border bg-white px-3 text-sm"
               value={newBirthYear}
               onChange={(e) => setNewBirthYear(e.target.value)}
             />
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {(Object.keys(AGE_GROUP_SHORT) as AgeGroup[]).map((ag) => (
+            {(Object.keys(ageShort) as AgeGroup[]).map((ag) => (
               <button
                 key={ag}
                 type="button"
@@ -576,20 +691,20 @@ export function FamilyHubPanel({
                   newAgeGroup === ag ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                 }`}
               >
-                {AGE_GROUP_SHORT[ag]}
+                {ageShort[ag]}
               </button>
             ))}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-muted">اللون:</span>
+              <span className="text-xs font-semibold text-muted">{isEn ? "Color:" : "اللون:"}</span>
               {AVATAR_COLORS.map((hex) => (
                 <button
                   key={hex}
                   type="button"
-                  aria-label={`لون ${hex}`}
+                  aria-label={`${isEn ? "Color" : "لون"} ${hex}`}
                   onClick={() => setNewColor(hex)}
-                  className={`h-6 w-6 rounded-full border-2 ${newColor === hex ? "border-ink scale-110" : "border-white"}`}
+                  className={`h-6 w-6 rounded-full border-2 ${newColor === hex ? "scale-110 border-ink" : "border-white"}`}
                   style={{ backgroundColor: hex }}
                 />
               ))}
@@ -599,7 +714,7 @@ export function FamilyHubPanel({
               disabled={memberBusy || !newName.trim()}
               className="min-h-10 rounded-xl bg-brand px-5 text-xs font-bold text-white hover:bg-brand-hover disabled:opacity-50"
             >
-              {memberBusy ? "جاري الإضافة..." : "إضافة الفرد"}
+              {memberBusy ? (isEn ? "Adding..." : "جاري الإضافة...") : isEn ? "Add member" : "إضافة الفرد"}
             </button>
           </div>
         </form>
@@ -607,14 +722,16 @@ export function FamilyHubPanel({
         {archivedMembers.length > 0 && (
           <details className="rounded-2xl border bg-canvas/60 px-4 py-3">
             <summary className="cursor-pointer text-xs font-bold text-muted">
-              أفراد غير نشطين أو مؤرشفين ({archivedMembers.length})
+              {isEn
+                ? `Inactive or archived members (${archivedMembers.length})`
+                : `أفراد غير نشطين أو مؤرشفين (${archivedMembers.length})`}
             </summary>
             <ul className="mt-3 space-y-2 text-xs">
               {archivedMembers.map((member) => (
-                <li key={member.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 border">
+                <li key={member.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-3.5 py-2.5">
                   <div>
                     <span className="font-bold text-ink">{member.display_name}</span>
-                    <span className="mr-2 text-muted">· {STATUS_LABELS[member.status]}</span>
+                    <span className="mx-2 text-muted">· {STATUS_LABELS[lang][member.status]}</span>
                   </div>
                   {member.status !== "passed_away" && (
                     <button
@@ -623,7 +740,7 @@ export function FamilyHubPanel({
                       onClick={() => void changeMemberStatus(member, "active")}
                       className="font-bold text-brand hover:underline"
                     >
-                      إعادة للأسرة النشطة
+                      {isEn ? "Restore to active" : "إعادة للأسرة النشطة"}
                     </button>
                   )}
                 </li>
@@ -640,31 +757,43 @@ export function FamilyHubPanel({
             <ShieldCheckIcon className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-lg font-extrabold">درع الحساسية ({household.name})</h2>
-            <p className="text-xs text-muted">أضف حساسية لكامل الأسرة أو لفرد واحد فقط، واحذف أي قيد بضغطة.</p>
+            <h2 className="text-lg font-extrabold">
+              {isEn ? `Allergen Shield (${household.name})` : `درع الحساسية (${household.name})`}
+            </h2>
+            <p className="text-xs text-muted">
+              {isEn
+                ? "Protect the whole household or a single member, and remove any rule anytime."
+                : "أضف حساسية لكامل الأسرة أو لفرد واحد فقط، واحذف أي قيد بضغطة."}
+            </p>
           </div>
         </div>
 
         {constraints.length === 0 ? (
           <div className="rounded-2xl border border-brand/25 bg-brand-soft/60 px-4 py-3 text-xs font-semibold text-ink">
-            لا توجد قيود حساسية مسجلة حاليًا.
+            {isEn ? "No allergen rules saved yet." : "لا توجد قيود حساسية مسجلة حاليًا."}
           </div>
         ) : (
           <ul className="flex flex-wrap gap-2.5">
             {constraints.map((constraint) => {
               const label =
                 constraint.constraint_type === "allergen" && constraint.allergen_code
-                  ? `حساسية ${allergenLabels[constraint.allergen_code]}`
-                  : constraint.diet_code ?? "قيد غذائي";
+                  ? isEn
+                    ? `${allergenLabels[constraint.allergen_code]} allergy`
+                    : `حساسية ${allergenLabels[constraint.allergen_code]}`
+                  : constraint.diet_code ?? (isEn ? "Diet rule" : "قيد غذائي");
               const targetMember = constraint.member_profile_id
                 ? memberById.get(constraint.member_profile_id)
                 : null;
-              const scopeText = targetMember ? targetMember.display_name : "الأسرة كاملة";
+              const scopeText = targetMember
+                ? targetMember.display_name
+                : isEn
+                  ? "Whole household"
+                  : "الأسرة كاملة";
               const deleting = deletingConstraintId === constraint.id;
               return (
                 <li
                   key={constraint.id}
-                  className="inline-flex items-center gap-2 rounded-full border border-safe/30 bg-safe-soft py-1.5 pr-3.5 pl-1.5 text-xs font-bold text-safe"
+                  className={`inline-flex items-center gap-2 rounded-full border border-safe/30 bg-safe-soft py-1.5 text-xs font-bold text-safe ${isEn ? "pl-3.5 pr-1.5" : "pr-3.5 pl-1.5"}`}
                 >
                   <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0" />
                   <span>{label}</span>
@@ -674,7 +803,7 @@ export function FamilyHubPanel({
                   <button
                     type="button"
                     disabled={deleting}
-                    aria-label={`حذف ${label}`}
+                    aria-label={isEn ? `Remove ${label}` : `حذف ${label}`}
                     onClick={() => void deleteConstraint(constraint)}
                     className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-muted hover:bg-danger hover:text-white disabled:opacity-50"
                   >
@@ -689,7 +818,9 @@ export function FamilyHubPanel({
         <form onSubmit={addConstraint} className="space-y-3 border-t pt-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="allergen-code" className="block text-xs font-bold">نوع الحساسية</label>
+              <label htmlFor="allergen-code" className="block text-xs font-bold">
+                {isEn ? "Allergen" : "نوع الحساسية"}
+              </label>
               <select
                 id="allergen-code"
                 className="min-h-11 w-full rounded-xl border bg-white px-3.5 text-sm font-semibold"
@@ -702,17 +833,19 @@ export function FamilyHubPanel({
               </select>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="allergen-scope" className="block text-xs font-bold">تنطبق على</label>
+              <label htmlFor="allergen-scope" className="block text-xs font-bold">
+                {isEn ? "Applies to" : "تنطبق على"}
+              </label>
               <select
                 id="allergen-scope"
                 className="min-h-11 w-full rounded-xl border bg-white px-3.5 text-sm font-semibold"
                 value={allergenScope}
                 onChange={(e) => setAllergenScope(e.target.value)}
               >
-                <option value="whole">الأسرة بالكامل</option>
+                <option value="whole">{isEn ? "Whole household" : "الأسرة بالكامل"}</option>
                 {activeMembers.map((member) => (
                   <option key={member.id} value={member.id}>
-                    {member.display_name} فقط
+                    {isEn ? `${member.display_name} only` : `${member.display_name} فقط`}
                   </option>
                 ))}
               </select>
@@ -723,9 +856,11 @@ export function FamilyHubPanel({
             disabled={constraintBusy}
             className="min-h-11 w-full rounded-xl border-2 border-brand font-bold text-brand hover:bg-brand hover:text-white disabled:opacity-50"
           >
-            {constraintBusy ? "جاري الحفظ..." : "إضافة قيد الحساسية"}
+            {constraintBusy ? (isEn ? "Saving..." : "جاري الحفظ...") : isEn ? "Add allergen rule" : "إضافة قيد الحساسية"}
           </button>
-          <p className="text-[11px] text-muted">تعديل وحذف القيود متاح لمالك الأسرة فقط.</p>
+          <p className="text-[11px] text-muted">
+            {isEn ? "Only the household owner can add or remove rules." : "تعديل وحذف القيود متاح لمالك الأسرة فقط."}
+          </p>
         </form>
       </section>
     </div>

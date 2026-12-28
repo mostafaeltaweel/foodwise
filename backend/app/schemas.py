@@ -431,6 +431,7 @@ class InventoryBatchOut(_ReadModel):
     household_id: UUID
     ingredient_id: UUID
     ingredient_name_ar: str | None = None
+    ingredient_name_en: str | None = None
     product_id: UUID | None = None
     quantity: Decimal = Field(ge=0)
     unit: str
@@ -884,3 +885,11 @@ class OrderOut(_ReadModel):
     created_at: datetime
     items: list[CustomerOrderItemOut] = Field(default_factory=list)
     reservations_count: int = 0
+    inventory_synced: bool = False
+
+
+class OrderInventorySyncOut(_ReadModel):
+    order_id: UUID
+    already_synced: bool = False
+    added_batches: list[InventoryBatchOut] = Field(default_factory=list)
+    skipped_items: list[str] = Field(default_factory=list)

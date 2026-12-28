@@ -45,6 +45,7 @@ from app.schemas import (
     InventoryBatchCreate,
     InventoryBatchOut,
     InventoryBatchUpdate,
+    OrderInventorySyncOut,
     OrderOut,
     ProductPriceCreate,
     ProductPriceOut,
@@ -132,6 +133,7 @@ from app.services.commerce import (
     list_household_orders,
     list_public_stores_with_settings,
     remove_cart_item,
+    sync_order_to_inventory,
     upsert_cart_item,
 )
 from app.services.store_inventory import (
@@ -560,6 +562,36 @@ def create_app(
     ) -> list[OrderOut]:
         with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return list_household_orders(conn, household_id)
+
+    @app.post(
+        "/api/v1/households/{household_id}/orders/{order_id}/sync-inventory",
+        response_model=OrderInventorySyncOut,
+        tags=["commerce"],
+    )
+    def post_order_sync_inventory(
+        household_id: UUID,
+        order_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> OrderInventorySyncOut:
+        try:
+            with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+                return sync_order_to_inventory(
+                    conn,
+                    actor_user_id=user.id,
+                    household_id=household_id,
+                    order_id=order_id,
+                )
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        except CommerceError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
 
     @app.get(
         "/api/v1/products/barcode/{ean}",

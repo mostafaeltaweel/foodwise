@@ -408,6 +408,14 @@ export interface OrderOut {
   created_at: string;
   items: CustomerOrderItemOut[];
   reservations_count: number;
+  inventory_synced?: boolean;
+}
+
+export interface OrderInventorySyncResult {
+  order_id: string;
+  already_synced: boolean;
+  added_batches: InventoryBatch[];
+  skipped_items: string[];
 }
 
 export interface RecipeInteractionSummary {
@@ -468,6 +476,7 @@ export interface InventoryBatch {
   household_id: string;
   ingredient_id: string;
   ingredient_name_ar?: string | null;
+  ingredient_name_en?: string | null;
   product_id: string | null;
   quantity: string;
   unit: string;
@@ -816,6 +825,12 @@ export const api = {
     request<InventoryDeductionResult>(
       `/api/v1/households/${encodeURIComponent(householdId)}/inventory/deduct`,
       { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  syncOrderToInventory: (householdId: string, orderId: string, token: string) =>
+    request<OrderInventorySyncResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/sync-inventory`,
+      { method: "POST" },
       token,
     ),
 };

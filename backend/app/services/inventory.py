@@ -28,7 +28,7 @@ from app.services.units import (
 EDIBLE_CONSUMPTION_EVENTS: frozenset[str] = frozenset({"cooked", "consumed_raw"})
 
 _VIEW_COLUMNS = """
-    id, household_id, ingredient_id, ingredient_name_ar, product_id,
+    id, household_id, ingredient_id, ingredient_name_ar, ingredient_name_en, product_id,
     quantity, unit, canonical_qty, canonical_unit,
     purchased_at, expires_at, storage_location, opened_at, is_opened,
     identity_confidence, verification_status, source,
@@ -36,7 +36,10 @@ _VIEW_COLUMNS = """
 """
 
 _INVENTORY_STATUS_SOURCE = """
-    SELECT inventory_status.*, ingredient.name_ar AS ingredient_name_ar
+    SELECT
+        inventory_status.*,
+        ingredient.name_ar AS ingredient_name_ar,
+        ingredient.name_en AS ingredient_name_en
     FROM public.v_user_inventory_status AS inventory_status
     LEFT JOIN public.ingredients AS ingredient
         ON ingredient.id = inventory_status.ingredient_id

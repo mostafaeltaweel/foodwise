@@ -30,6 +30,89 @@ export function pickLocalized(lang: Lang, ar: string | null | undefined, en: str
   return ar?.trim() || en?.trim() || "";
 }
 
+export const ALLERGEN_LABELS_BY_LANG = {
+  ar: {
+    gluten: "الجلوتين",
+    crustaceans: "القشريات",
+    eggs: "البيض",
+    fish: "السمك",
+    peanuts: "الفول السوداني",
+    soybeans: "فول الصويا",
+    milk: "اللبن",
+    tree_nuts: "المكسرات الشجرية",
+    celery: "الكرفس",
+    mustard: "الخردل",
+    sesame: "السمسم",
+    sulphites: "الكبريتيت",
+    lupin: "الترمس",
+    molluscs: "الرخويات",
+  },
+  en: {
+    gluten: "Gluten",
+    crustaceans: "Crustaceans",
+    eggs: "Eggs",
+    fish: "Fish",
+    peanuts: "Peanuts",
+    soybeans: "Soybeans",
+    milk: "Milk",
+    tree_nuts: "Tree nuts",
+    celery: "Celery",
+    mustard: "Mustard",
+    sesame: "Sesame",
+    sulphites: "Sulphites",
+    lupin: "Lupin",
+    molluscs: "Molluscs",
+  },
+} as const;
+
+export function getAllergenLabel(code: keyof typeof ALLERGEN_LABELS_BY_LANG.ar, lang: Lang): string {
+  return ALLERGEN_LABELS_BY_LANG[lang][code];
+}
+
+export function getStorageLabel(loc: "fridge" | "freezer" | "pantry", lang: Lang): string {
+  if (lang === "en") {
+    return loc === "fridge" ? "Fridge" : loc === "freezer" ? "Freezer" : "Pantry";
+  }
+  return loc === "fridge" ? "الثلاجة" : loc === "freezer" ? "الفريزر" : "خزانة الطعام";
+}
+
+export function getExpiryLabel(status: "valid" | "expired" | "unknown", lang: Lang): string {
+  if (lang === "en") {
+    return status === "valid" ? "Verified fresh" : status === "expired" ? "Expired" : "Unknown expiry";
+  }
+  return status === "valid" ? "صلاحية مؤكدة" : status === "expired" ? "منتهي الصلاحية" : "غير مؤكد";
+}
+
+export function getUnitLabel(unit: "g" | "ml" | "pcs", lang: Lang): string {
+  if (lang === "en") {
+    return unit === "g" ? "g" : unit === "ml" ? "ml" : "pcs";
+  }
+  return unit === "g" ? "جرام" : unit === "ml" ? "ملليلتر" : "قطعة";
+}
+
+export function getCuisineLabel(cuisine: string, lang: Lang): string {
+  const key = cuisine.trim().toLowerCase();
+  const map: Record<string, { ar: string; en: string }> = {
+    egyptian: { ar: "مصري", en: "Egyptian" },
+    lebanese: { ar: "لبناني", en: "Lebanese" },
+    syrian: { ar: "سوري", en: "Syrian" },
+    moroccan: { ar: "مغربي", en: "Moroccan" },
+    tunisian: { ar: "تونسي", en: "Tunisian" },
+    turkish: { ar: "تركي", en: "Turkish" },
+    greek: { ar: "يوناني", en: "Greek" },
+    italian: { ar: "إيطالي", en: "Italian" },
+    indian: { ar: "هندي", en: "Indian" },
+    mexican: { ar: "مكسيكي", en: "Mexican" },
+    french: { ar: "فرنسي", en: "French" },
+    spanish: { ar: "إسباني", en: "Spanish" },
+    american: { ar: "أمريكي", en: "American" },
+    british: { ar: "بريطاني", en: "British" },
+    chinese: { ar: "صيني", en: "Chinese" },
+    thai: { ar: "تايلاندي", en: "Thai" },
+  };
+  return map[key]?.[lang] ?? cuisine;
+}
+
 export const COPY = {
   ar: {
     brandSubtitle: "مطبخك اليومي",
@@ -124,7 +207,14 @@ export const COPY = {
     placingOrder: "جاري تأكيد الطلب...",
     orderConfirmed: "تم تأكيد طلبك وحجز المنتجات بنجاح!",
     orderNumber: "رقم الطلب:",
+    productsTab: "المنتجات",
     myOrders: "طلباتي",
+    viewCart: "عرض السلة",
+    closeCart: "إغلاق السلة",
+    syncOrderToPantry: "استلمت الطلب — أضف الأصناف لمخزوني",
+    syncingOrderToPantry: "جاري الإضافة للمخزون...",
+    orderSyncedToPantry: "أُضيف لمخزونك",
+    autoSyncLabel: "إضافة تلقائية لمخزوني عند تحديد «تم الشراء»",
     noOrders: "لا توجد طلبات سابقة بعد.",
     signInToCheckout: "سجّل الدخول وأنشئ أسرتك لإتمام الطلب من المتجر.",
     createHouseholdToCheckout: "أنشئ أسرتك من صفحة الحساب لإتمام الطلب.",
@@ -235,7 +325,14 @@ export const COPY = {
     placingOrder: "Placing order...",
     orderConfirmed: "Order confirmed and stock reserved!",
     orderNumber: "Order #:",
+    productsTab: "Products",
     myOrders: "My Orders",
+    viewCart: "View Cart",
+    closeCart: "Close cart",
+    syncOrderToPantry: "Order received — Add to Pantry",
+    syncingOrderToPantry: "Adding to pantry...",
+    orderSyncedToPantry: "Synced to Pantry",
+    autoSyncLabel: "Auto-add to Pantry when marked Bought",
     noOrders: "No previous orders yet.",
     signInToCheckout: "Sign in and set up your household to place an order.",
     createHouseholdToCheckout: "Create your household in Account to place an order.",

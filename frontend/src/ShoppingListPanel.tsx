@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import {
+  CheckCircleIcon,
   CopyIcon,
   InlineVoiceMicButton,
   PlusIcon,
@@ -24,6 +25,7 @@ export interface ShoppingNeedItem {
   ingredient_slug?: string | null;
   barcode?: string | null;
   checked: boolean;
+  synced_to_pantry?: boolean;
   created_at: string;
 }
 
@@ -39,37 +41,35 @@ export interface NewShoppingNeedInput {
 
 const STORAGE_PREFIX = "foodwise_shopping_needs_v1:";
 
-const SHOPPING_UNITS = [
-  "عبوة",
-  "كجم",
-  "جرام",
-  "لتر",
-  "ملليلتر",
-  "قطعة",
-  "ربطة",
-  "كرتونة",
+const SHOPPING_UNITS: { ar: string; en: string }[] = [
+  { ar: "عبوة", en: "pack" },
+  { ar: "كجم", en: "kg" },
+  { ar: "جرام", en: "g" },
+  { ar: "لتر", en: "L" },
+  { ar: "ملليلتر", en: "ml" },
+  { ar: "قطعة", en: "pcs" },
+  { ar: "ربطة", en: "bunch" },
+  { ar: "كرتونة", en: "carton" },
 ];
 
-const QUICK_GROCERY_STAPLES: { name: string; qty: string; unit: string }[] = [
-  { name: "لبن طازج", qty: "1", unit: "لتر" },
-  { name: "بيض", qty: "1", unit: "كرتونة" },
-  { name: "عيش بلدي", qty: "10", unit: "قطعة" },
-  { name: "أرز مصري", qty: "1", unit: "كجم" },
-  { name: "مكرونة", qty: "2", unit: "عبوة" },
-  { name: "زيت طهي", qty: "1", unit: "لتر" },
-  { name: "طماطم", qty: "1", unit: "كجم" },
-  { name: "بصل", qty: "1", unit: "كجم" },
-  { name: "بطاطس", qty: "1", unit: "كجم" },
-  { name: "صدور دجاج", qty: "1", unit: "كجم" },
-  { name: "جبنة بيضاء", qty: "500", unit: "جرام" },
-  { name: "ثوم", qty: "250", unit: "جرام" },
+const QUICK_GROCERY_STAPLES: { ar: string; en: string; qty: string; unitAr: string; unitEn: string }[] = [
+  { ar: "لبن طازج", en: "Fresh milk", qty: "1", unitAr: "لتر", unitEn: "L" },
+  { ar: "بيض", en: "Eggs", qty: "1", unitAr: "كرتونة", unitEn: "carton" },
+  { ar: "عيش بلدي", en: "Baladi bread", qty: "10", unitAr: "قطعة", unitEn: "pcs" },
+  { ar: "أرز مصري", en: "White rice", qty: "1", unitAr: "كجم", unitEn: "kg" },
+  { ar: "مكرونة", en: "Pasta", qty: "2", unitAr: "عبوة", unitEn: "pack" },
+  { ar: "زيت طهي", en: "Cooking oil", qty: "1", unitAr: "لتر", unitEn: "L" },
+  { ar: "طماطم", en: "Tomatoes", qty: "1", unitAr: "كجم", unitEn: "kg" },
+  { ar: "بصل", en: "Onions", qty: "1", unitAr: "كجم", unitEn: "kg" },
+  { ar: "بطاطس", en: "Potatoes", qty: "1", unitAr: "كجم", unitEn: "kg" },
+  { ar: "صدور دجاج", en: "Chicken breast", qty: "1", unitAr: "كجم", unitEn: "kg" },
+  { ar: "جبنة بيضاء", en: "White cheese", qty: "500", unitAr: "جرام", unitEn: "g" },
+  { ar: "ثوم", en: "Garlic", qty: "250", unitAr: "جرام", unitEn: "g" },
 ];
 
-const SOURCE_BADGES: Record<ShoppingNeedItem["source"], string> = {
-  manual: "يدوي",
-  recipe: "وصفة",
-  barcode: "باركود",
-  pantry: "مخزون",
+const SOURCE_BADGES: Record<Lang, Record<ShoppingNeedItem["source"], string>> = {
+  ar: { manual: "يدوي", recipe: "وصفة", barcode: "باركود", pantry: "مخزون" },
+  en: { manual: "Manual", recipe: "Recipe", barcode: "Barcode", pantry: "Pantry" },
 };
 
 export function shoppingStorageKey(householdId: string | null): string {
@@ -110,14 +110,18 @@ export function buildShoppingNeedItem(input: NewShoppingNeedInput): ShoppingNeed
     ingredient_slug: input.ingredient_slug ?? null,
     barcode: input.barcode ?? null,
     checked: false,
+    synced_to_pantry: false,
     created_at: new Date().toISOString(),
   };
 }
 
-export function formatShoppingListText(items: ShoppingNeedItem[], householdName?: string): string {
+export function formatShoppingListText(items: ShoppingNeedItem[], householdName?: string, lang: Lang = "ar"): string {
   const pending = items.filter((item) => !item.checked);
   const target = pending.length > 0 ? pending : items;
-  const header = `قائمة مشتريات ${householdName?.trim() ? householdName.trim() : "البيت"} — FoodWise`;
+  const header =
+    lang === "en"
+      ? `Shopping list for ${householdName?.trim() ? householdName.trim() : "Home"} — FoodWise`
+      : `قائمة مشتريات ${householdName?.trim() ? householdName.trim() : "البيت"} — FoodWise`;
   const lines = target.map((item, index) => {
     const qtyPart = item.quantity ? ` (${item.quantity}${item.unit_label ? ` ${item.unit_label}` : ""})` : "";
     const notePart = item.note ? ` — ${item.note}` : "";
@@ -132,6 +136,8 @@ export function ShoppingListPanel({
   items,
   householdName,
   guestDraftCount,
+  autoSyncToPantry = true,
+  onToggleAutoSync,
   onMergeGuestDraft,
   onAddItems,
   onToggleChecked,
@@ -145,6 +151,8 @@ export function ShoppingListPanel({
   items: ShoppingNeedItem[];
   householdName: string;
   guestDraftCount: number;
+  autoSyncToPantry?: boolean;
+  onToggleAutoSync?: (enabled: boolean) => void;
   onMergeGuestDraft: () => void;
   onAddItems: (inputs: NewShoppingNeedInput[]) => void;
   onToggleChecked: (id: string) => void;
@@ -154,6 +162,7 @@ export function ShoppingListPanel({
   onShopInStore?: (itemName: string) => void;
 }) {
   const t = COPY[lang];
+  const isEn = lang === "en";
   const [chatInput, setChatInput] = useState("");
   const [statusNote, setStatusNote] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [nameInput, setNameInput] = useState("");
@@ -175,7 +184,10 @@ export function ShoppingListPanel({
     if (!clean) return;
     const action = parseShoppingConversationTurn(clean);
     if (!action) {
-      showNotice("لم ألتقط اسم الصنف. مثال: 2 كيلو طماطم ولتر لبن.", "warn");
+      showNotice(
+        isEn ? "Could not parse item name. Example: 2 kg tomatoes and 1L milk." : "لم ألتقط اسم الصنف. مثال: 2 كيلو طماطم ولتر لبن.",
+        "warn",
+      );
       return;
     }
 
@@ -183,25 +195,29 @@ export function ShoppingListPanel({
       if (pendingItems.length === 0) {
         showNotice(
           boughtItems.length > 0
-            ? `اكتملت كل الأصناف (${boughtItems.length} جاهز للنقل للمخزون).`
-            : "القائمة فارغة حاليًا.",
+            ? isEn
+              ? `All done (${boughtItems.length} bought).`
+              : `اكتملت كل الأصناف (${boughtItems.length} جاهز للنقل للمخزون).`
+            : isEn
+              ? "Your list is currently empty."
+              : "القائمة فارغة حاليًا.",
         );
       } else {
         const summary = pendingItems
           .map((item) => `${item.name_ar}${item.quantity ? ` (${item.quantity} ${item.unit_label})` : ""}`)
-          .join("، ");
-        showNotice(`المتبقي (${pendingItems.length}): ${summary}`);
+          .join(isEn ? ", " : "، ");
+        showNotice(isEn ? `Remaining (${pendingItems.length}): ${summary}` : `المتبقي (${pendingItems.length}): ${summary}`);
       }
       return;
     }
 
     if (action.kind === "clear_checked") {
       if (boughtItems.length === 0) {
-        showNotice("لا توجد أصناف مشتراة لمسحها.", "warn");
+        showNotice(isEn ? "No bought items to clear." : "لا توجد أصناف مشتراة لمسحها.", "warn");
       } else {
         const count = boughtItems.length;
         onClearChecked();
-        showNotice(`تم مسح ${count} أصناف مشتراة.`);
+        showNotice(isEn ? `Cleared ${count} bought items.` : `تم مسح ${count} أصناف مشتراة.`);
       }
       return;
     }
@@ -209,10 +225,17 @@ export function ShoppingListPanel({
     if (action.kind === "mark_bought") {
       const matches = findMatchingShoppingItems(items, action.targets, true);
       if (matches.length === 0) {
-        showNotice(`لم أجد «${action.targets.join("، ")}» في القائمة.`, "warn");
+        showNotice(
+          isEn ? `Could not find "${action.targets.join(", ")}" in your list.` : `لم أجد «${action.targets.join("، ")}» في القائمة.`,
+          "warn",
+        );
       } else {
         for (const match of matches) onToggleChecked(match.id);
-        showNotice(`تم الشراء: ${matches.map((m) => m.name_ar).join("، ")}.`);
+        showNotice(
+          isEn
+            ? `Marked bought: ${matches.map((m) => m.name_ar).join(", ")}.`
+            : `تم الشراء: ${matches.map((m) => m.name_ar).join("، ")}.`,
+        );
       }
       return;
     }
@@ -220,19 +243,26 @@ export function ShoppingListPanel({
     if (action.kind === "remove_items") {
       const matches = findMatchingShoppingItems(items, action.targets, false);
       if (matches.length === 0) {
-        showNotice(`لم أجد «${action.targets.join("، ")}» في القائمة.`, "warn");
+        showNotice(
+          isEn ? `Could not find "${action.targets.join(", ")}" in your list.` : `لم أجد «${action.targets.join("، ")}» في القائمة.`,
+          "warn",
+        );
       } else {
         for (const match of matches) onRemoveItem(match.id);
-        showNotice(`تم حذف: ${matches.map((m) => m.name_ar).join("، ")}.`);
+        showNotice(
+          isEn
+            ? `Removed: ${matches.map((m) => m.name_ar).join(", ")}.`
+            : `تم حذف: ${matches.map((m) => m.name_ar).join("، ")}.`,
+        );
       }
       return;
     }
 
     onAddItems(action.items);
     const addedSummary = action.items
-      .map((item) => `${item.name_ar}${item.quantity ? ` (${item.quantity} ${item.unit_label ?? "عبوة"})` : ""}`)
-      .join("، ");
-    showNotice(`تمت الإضافة: ${addedSummary}.`);
+      .map((item) => `${item.name_ar}${item.quantity ? ` (${item.quantity} ${item.unit_label ?? (isEn ? "pack" : "عبوة")})` : ""}`)
+      .join(isEn ? ", " : "، ");
+    showNotice(isEn ? `Added: ${addedSummary}.` : `تمت الإضافة: ${addedSummary}.`);
   };
 
   const voice = useArabicVoiceInput((transcript) => {
@@ -263,51 +293,56 @@ export function ShoppingListPanel({
     setNameInput("");
     setQtyInput("1");
     setNoteInput("");
-    showNotice("تمت إضافة الصنف.");
+    showNotice(isEn ? "Item added." : "تمت إضافة الصنف.");
   };
 
-  const handleQuickChip = (staple: { name: string; qty: string; unit: string }) => {
+  const handleQuickChip = (staple: (typeof QUICK_GROCERY_STAPLES)[number]) => {
+    const label = isEn ? staple.en : staple.ar;
     onAddItems([
       {
-        name_ar: staple.name,
+        name_ar: label,
         quantity: staple.qty,
-        unit_label: staple.unit,
+        unit_label: isEn ? staple.unitEn : staple.unitAr,
         source: "manual",
       },
     ]);
-    setLastChipAdded(staple.name);
+    setLastChipAdded(staple.ar);
     window.setTimeout(() => {
-      setLastChipAdded((current) => (current === staple.name ? null : current));
+      setLastChipAdded((current) => (current === staple.ar ? null : current));
     }, 1000);
   };
 
   const copyToClipboard = async () => {
     if (items.length === 0) return;
-    const text = formatShoppingListText(items, householdName);
+    const text = formatShoppingListText(items, householdName, lang);
     try {
       await navigator.clipboard.writeText(text);
-      showNotice("تم نسخ القائمة للحافظة.");
+      showNotice(isEn ? "Shopping list copied to clipboard." : "تم نسخ القائمة للحافظة.");
     } catch {
-      showNotice("تعذر النسخ التلقائي؛ يمكنك المشاركة عبر واتساب.", "warn");
+      showNotice(isEn ? "Auto-copy blocked; use Share via WhatsApp." : "تعذر النسخ التلقائي؛ يمكنك المشاركة عبر واتساب.", "warn");
     }
   };
 
   const whatsappHref =
     items.length > 0
-      ? `https://wa.me/?text=${encodeURIComponent(formatShoppingListText(items, householdName))}`
+      ? `https://wa.me/?text=${encodeURIComponent(formatShoppingListText(items, householdName, lang))}`
       : "#";
 
   return (
     <div className="fw-enter mx-auto w-full max-w-4xl space-y-6">
       {guestDraftCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand/25 bg-brand-soft px-5 py-3.5 text-sm">
-          <span className="font-medium">لديك {guestDraftCount} صنف في مسودة الزائر.</span>
+          <span className="font-medium">
+            {isEn
+              ? `You have ${guestDraftCount} item(s) in your guest draft.`
+              : `لديك ${guestDraftCount} صنف في مسودة الزائر.`}
+          </span>
           <button
             type="button"
             onClick={onMergeGuestDraft}
             className="min-h-9 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
           >
-            دمج مع قائمة الأسرة
+            {isEn ? "Merge into household list" : "دمج مع قائمة الأسرة"}
           </button>
         </div>
       )}
@@ -326,7 +361,7 @@ export function ShoppingListPanel({
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border bg-surface px-3.5 text-xs font-bold text-ink hover:bg-surface-subtle"
               >
                 <CopyIcon className="h-4 w-4" />
-                <span>نسخ</span>
+                <span>{t.copy}</span>
               </button>
               <a
                 href={whatsappHref}
@@ -335,26 +370,40 @@ export function ShoppingListPanel({
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-safe px-3.5 text-xs font-bold text-white hover:opacity-95"
               >
                 <ShareIcon className="h-4 w-4" />
-                <span>مشاركة</span>
+                <span>{t.share}</span>
               </a>
             </div>
           )}
         </div>
 
+        {/* Auto-Sync to Pantry Toggle */}
+        {onToggleAutoSync && (
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-safe/25 bg-safe-soft/55 px-4 py-2.5 text-xs font-bold text-ink">
+            <span className="flex items-center gap-2">
+              <CheckCircleIcon className="h-4 w-4 shrink-0 text-safe" />
+              <span>{t.autoSyncLabel}</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={autoSyncToPantry}
+              onChange={(e) => onToggleAutoSync(e.target.checked)}
+              className="h-4 w-4 accent-safe"
+            />
+          </label>
+        )}
+
         {/* Warm brand-tinted wrapper around unified input bar with inline mic */}
         <div className="rounded-2xl border border-brand/25 bg-brand-soft/50 p-2">
-          <form
-            onSubmit={handleChatSubmit}
-            className="fw-search-shell flex items-center gap-1.5 rounded-xl p-1"
-          >
+          <form onSubmit={handleChatSubmit} className="fw-search-shell flex items-center gap-1.5 rounded-xl p-1">
             <input
               className="fw-bare-input min-h-10 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
-              placeholder="أضف صنفًا أو تحدث بطلباتك..."
+              placeholder={t.shoppingPlaceholder}
               value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : chatInput}
               readOnly={voice.listening || voice.transcribing}
               onChange={(event) => setChatInput(event.target.value)}
             />
             <InlineVoiceMicButton
+              lang={lang}
               listening={voice.listening}
               transcribing={voice.transcribing}
               onClick={voice.toggleListening}
@@ -364,7 +413,7 @@ export function ShoppingListPanel({
               disabled={!chatInput.trim() || voice.listening || voice.transcribing}
               className="min-h-10 shrink-0 rounded-lg bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-40"
             >
-              إضافة
+              {t.add}
             </button>
           </form>
         </div>
@@ -398,8 +447,12 @@ export function ShoppingListPanel({
             <div className="flex items-center justify-between text-xs font-bold">
               <span className={progressPct === 100 ? "text-safe" : "text-ink"}>
                 {progressPct === 100
-                  ? `اكتملت قائمة مشترياتك (${items.length} أصناف)`
-                  : `تم شراء ${boughtItems.length} من ${items.length}`}
+                  ? isEn
+                    ? `Shopping list complete (${items.length} items)`
+                    : `اكتملت قائمة مشترياتك (${items.length} أصناف)`
+                  : isEn
+                    ? `${boughtItems.length} of ${items.length} bought`
+                    : `تم شراء ${boughtItems.length} من ${items.length}`}
               </span>
               <span className={progressPct === 100 ? "text-safe" : "text-brand"}>{progressPct}%</span>
             </div>
@@ -414,10 +467,11 @@ export function ShoppingListPanel({
 
         <div className="flex flex-wrap gap-2">
           {QUICK_GROCERY_STAPLES.map((staple) => {
-            const justAdded = lastChipAdded === staple.name;
+            const justAdded = lastChipAdded === staple.ar;
+            const label = isEn ? staple.en : staple.ar;
             return (
               <button
-                key={staple.name}
+                key={staple.ar}
                 type="button"
                 onClick={() => handleQuickChip(staple)}
                 className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
@@ -426,7 +480,7 @@ export function ShoppingListPanel({
                     : "border-brand/20 bg-brand-soft/50 text-ink hover:border-brand hover:bg-brand hover:text-white"
                 }`}
               >
-                {justAdded ? `تم: ${staple.name}` : staple.name}
+                {justAdded ? (isEn ? `Added: ${label}` : `تم: ${label}`) : label}
               </button>
             );
           })}
@@ -435,14 +489,14 @@ export function ShoppingListPanel({
         <details className="rounded-xl border bg-canvas/50 px-4 py-2.5">
           <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-bold text-muted hover:text-ink">
             <PlusIcon className="h-3.5 w-3.5" />
-            <span>إضافة بتفاصيل الكمية والوحدة</span>
+            <span>{isEn ? "Add with quantity & unit details" : "إضافة بتفاصيل الكمية والوحدة"}</span>
           </summary>
           <form onSubmit={handleManualAdd} className="mt-3 space-y-3">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_6.5rem_8.5rem]">
               <input
                 required
                 maxLength={120}
-                placeholder="اسم الصنف"
+                placeholder={isEn ? "Item name" : "اسم الصنف"}
                 className="min-h-11 rounded-xl border bg-white px-3.5 text-sm"
                 value={nameInput}
                 onChange={(event) => setNameInput(event.target.value)}
@@ -451,20 +505,20 @@ export function ShoppingListPanel({
                 type="text"
                 inputMode="decimal"
                 maxLength={16}
-                placeholder="الكمية"
+                placeholder={isEn ? "Qty" : "الكمية"}
                 className="min-h-11 rounded-xl border bg-white px-3 text-center text-sm font-semibold"
                 value={qtyInput}
                 onChange={(event) => setQtyInput(event.target.value)}
               />
               <select
-                aria-label="وحدة الشراء"
+                aria-label={isEn ? "Unit" : "وحدة الشراء"}
                 className="min-h-11 rounded-xl border bg-white px-3 text-sm font-medium"
                 value={unitInput}
                 onChange={(event) => setUnitInput(event.target.value)}
               >
                 {SHOPPING_UNITS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
+                  <option key={unit.ar} value={isEn ? unit.en : unit.ar}>
+                    {isEn ? unit.en : unit.ar}
                   </option>
                 ))}
               </select>
@@ -472,7 +526,7 @@ export function ShoppingListPanel({
             <div className="flex flex-col gap-2.5 sm:flex-row">
               <input
                 maxLength={140}
-                placeholder="ملاحظة (اختياري)"
+                placeholder={isEn ? "Note (optional)" : "ملاحظة (اختياري)"}
                 className="min-h-11 min-w-0 flex-1 rounded-xl border bg-white px-3.5 text-sm"
                 value={noteInput}
                 onChange={(event) => setNoteInput(event.target.value)}
@@ -482,7 +536,7 @@ export function ShoppingListPanel({
                 disabled={!nameInput.trim()}
                 className="min-h-11 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
               >
-                إضافة
+                {t.add}
               </button>
             </div>
           </form>
@@ -491,22 +545,26 @@ export function ShoppingListPanel({
 
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
-          <h3 className="text-base font-extrabold text-ink">مطلوب شراؤه ({pendingItems.length})</h3>
+          <h3 className="text-base font-extrabold text-ink">
+            {isEn ? `To buy (${pendingItems.length})` : `مطلوب شراؤه (${pendingItems.length})`}
+          </h3>
           {boughtItems.length > 0 && (
             <button
               type="button"
               onClick={onClearChecked}
               className="text-xs font-bold text-danger hover:underline"
             >
-              مسح المشتريات المكتملة ({boughtItems.length})
+              {isEn ? `Clear bought (${boughtItems.length})` : `مسح المشتريات المكتملة (${boughtItems.length})`}
             </button>
           )}
         </div>
 
         {items.length === 0 && (
           <div className="fw-card p-10 text-center">
-            <p className="text-sm font-semibold text-ink">قائمتك فارغة حاليًا</p>
-            <p className="mt-1 text-xs text-muted">اختر من الأساسيات أعلاه أو اكتب احتياجاتك في الشريط.</p>
+            <p className="text-sm font-semibold text-ink">{isEn ? "Your list is empty" : "قائمتك فارغة حاليًا"}</p>
+            <p className="mt-1 text-xs text-muted">
+              {isEn ? "Pick a staple above or type what you need." : "اختر من الأساسيات أعلاه أو اكتب احتياجاتك في الشريط."}
+            </p>
           </div>
         )}
 
@@ -532,7 +590,7 @@ export function ShoppingListPanel({
                       </span>
                     )}
                     <span className="rounded-full bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
-                      {SOURCE_BADGES[item.source]}
+                      {SOURCE_BADGES[lang][item.source]}
                     </span>
                   </div>
                   {item.note && <p className="mt-0.5 text-xs text-muted">{item.note}</p>}
@@ -554,11 +612,11 @@ export function ShoppingListPanel({
                   onClick={() => onToggleChecked(item.id)}
                   className="min-h-9 rounded-xl border border-safe/30 bg-safe-soft px-3 text-xs font-bold text-safe hover:bg-safe hover:text-white"
                 >
-                  {lang === "ar" ? "تم الشراء" : "Bought"}
+                  {isEn ? "Bought" : "تم الشراء"}
                 </button>
                 <button
                   type="button"
-                  aria-label={`حذف ${item.name_ar}`}
+                  aria-label={isEn ? `Remove ${item.name_ar}` : `حذف ${item.name_ar}`}
                   onClick={() => onRemoveItem(item.id)}
                   className="flex h-9 w-9 items-center justify-center rounded-xl border text-muted hover:border-danger hover:bg-danger-soft hover:text-danger"
                 >
@@ -571,7 +629,9 @@ export function ShoppingListPanel({
 
         {boughtItems.length > 0 && (
           <div className="space-y-2.5 pt-3">
-            <h4 className="px-1 text-xs font-bold text-muted">تم شراؤه ({boughtItems.length})</h4>
+            <h4 className="px-1 text-xs font-bold text-muted">
+              {isEn ? `Bought (${boughtItems.length})` : `تم شراؤه (${boughtItems.length})`}
+            </h4>
             {boughtItems.map((item) => (
               <article
                 key={item.id}
@@ -584,26 +644,33 @@ export function ShoppingListPanel({
                     onChange={() => onToggleChecked(item.id)}
                     className="h-4.5 w-4.5 accent-safe"
                   />
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-muted line-through">{item.name_ar}</span>
                     {item.quantity && (
-                      <span className="mr-2 text-xs text-muted">
+                      <span className="text-xs text-muted">
                         ({item.quantity} {item.unit_label})
+                      </span>
+                    )}
+                    {item.synced_to_pantry && (
+                      <span className="rounded-full bg-safe-soft px-2 py-0.5 text-[10px] font-bold text-safe">
+                        {isEn ? "In Pantry" : "في مخزونك"}
                       </span>
                     )}
                   </div>
                 </label>
                 <div className="flex items-center gap-2">
+                  {!item.synced_to_pantry && (
+                    <button
+                      type="button"
+                      onClick={() => onMoveToInventory(item)}
+                      className="min-h-9 rounded-xl bg-brand px-3.5 text-xs font-bold text-white hover:bg-brand-hover"
+                    >
+                      {isEn ? "Move to Pantry" : "نقل لمخزوني"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onMoveToInventory(item)}
-                    className="min-h-9 rounded-xl bg-brand px-3.5 text-xs font-bold text-white hover:bg-brand-hover"
-                  >
-                    نقل لمخزوني
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`حذف ${item.name_ar}`}
+                    aria-label={isEn ? `Remove ${item.name_ar}` : `حذف ${item.name_ar}`}
                     onClick={() => onRemoveItem(item.id)}
                     className="flex h-9 w-9 items-center justify-center rounded-xl border text-muted hover:text-danger"
                   >

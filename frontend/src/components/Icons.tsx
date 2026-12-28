@@ -242,21 +242,28 @@ export function InlineVoiceMicButton({
   listening,
   transcribing,
   disabled,
+  lang = "ar",
   onClick,
 }: {
   listening: boolean;
   transcribing: boolean;
   disabled?: boolean;
+  lang?: "ar" | "en";
   onClick: () => void;
 }) {
+  const label = transcribing
+    ? lang === "ar" ? "جاري تحويل الصوت" : "Transcribing audio"
+    : listening
+      ? lang === "ar" ? "إيقاف التسجيل وإرسال" : "Stop and send"
+      : lang === "ar" ? "تحدث بالصوت" : "Voice input";
   return (
     <button
       type="button"
       disabled={disabled || transcribing}
       onClick={onClick}
       aria-pressed={listening}
-      aria-label={transcribing ? "جاري تحويل الصوت" : listening ? "إيقاف التسجيل وإرسال" : "تحدث بالصوت"}
-      title={transcribing ? "جاري تحويل الصوت" : listening ? "إيقاف التسجيل وإرسال" : "تحدث بالصوت"}
+      aria-label={label}
+      title={label}
       className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${
         listening
           ? "animate-pulse bg-danger text-white shadow-xs"

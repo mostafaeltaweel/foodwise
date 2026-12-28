@@ -24,12 +24,20 @@ from app.schemas import (
     CustomerAddressCreate,
     CustomerAddressOut,
     CustomerOrderItemOut,
+    InventoryBatchOut,
+    OrderInventorySyncOut,
     OrderOut,
     PublicStoreOut,
 )
 from app.services.store_inventory import reserve_checkout_inventory
+from app.services.units import (
+    UnverifiedUnitConversionError,
+    convert_to_canonical,
+    fetch_conversions_for_unit,
+)
 
 _QUANT = Decimal("0.01")
+_QTY_QUANT = Decimal("0.001")
 _HUNDRED = Decimal("100")
 _CAIRO_TZ = ZoneInfo("Africa/Cairo")
 
@@ -557,12 +565,14 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
     order_rows = conn.execute(
         """
         SELECT
-            id, order_number, store_id, household_id, status, payment_method,
-            gross_sales_egp, order_discount_egp, customer_delivery_fee_egp,
-            payable_total_egp, created_at
-        FROM public.orders
-        WHERE household_id = %s
-        ORDER BY created_at DESC
+            o.id, o.order_number, o.store_id, o.household_id, o.status, o.payment_method,
+            o.gross_sales_egp, o.order_discount_egp, o.customer_delivery_fee_egp,
+            o.payable_total_egp, o.created_at,
+            (ois.order_id IS NOT NULL) AS inventory_synced
+        FROM public.orders o
+        LEFT JOIN public.order_inventory_syncs ois ON ois.order_id = o.id
+        WHERE o.household_id = %s
+        ORDER BY o.created_at DESC
         LIMIT 25
         """,
         (household_id,),
@@ -626,6 +636,265 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
             created_at=row["created_at"],
             items=items_by_order.get(row["id"], []),
             reservations_count=0,
+            inventory_synced=bool(row.get("inventory_synced", False)),
         )
         for row in order_rows
     ]
+
+
+def _resolve_ingredient_for_product(conn: Any, name_ar: str | None, name_en: str | None) -> dict[str, Any] | None:
+    """Conservative fallback lookup by exact AR/EN ingredient or alias name."""
+    candidates = [c.strip() for c in (name_en, name_ar) if c and c.strip()]
+    for name in candidates:
+        row = conn.execute(
+            """
+            SELECT i.id, i.canonical_unit, i.default_storage, i.name_ar, i.name_en
+            FROM public.ingredients i
+            WHERE i.is_active = true
+              AND (
+                  lower(i.name_en) = lower(%s)
+                  OR lower(i.name_ar) = lower(%s)
+                  OR EXISTS (
+                      SELECT 1 FROM public.ingredient_aliases ia
+                      WHERE ia.ingredient_id = i.id AND lower(ia.alias) = lower(%s)
+                  )
+              )
+            ORDER BY i.id ASC
+            LIMIT 1
+            """,
+            (name, name, name),
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
+def sync_order_to_inventory(
+    conn: Any,
+    *,
+    actor_user_id: UUID,
+    household_id: UUID,
+    order_id: UUID,
+) -> OrderInventorySyncOut:
+    """Idempotently transfer an order's active items into `public.user_inventory`.
+
+    Must run inside `db.rls_transaction(user_id=actor_user_id)` (`authenticated` role).
+    Never mutates `public.orders`; records sync completion in `public.order_inventory_syncs`.
+    Leaves `expires_at=None` (`unknown` derived expiry) per `AGENTS.md` Q10.
+    """
+    order = conn.execute(
+        """
+        SELECT id, status
+        FROM public.orders
+        WHERE id = %s AND household_id = %s
+        LIMIT 1
+        """,
+        (order_id, household_id),
+    ).fetchone()
+    if order is None:
+        raise LookupError(f"Order not found: {order_id}")
+    if order["status"] == "cancelled":
+        raise CommerceError("Cancelled orders cannot be synced to inventory")
+
+    already = conn.execute(
+        """
+        SELECT order_id
+        FROM public.order_inventory_syncs
+        WHERE order_id = %s
+        LIMIT 1
+        """,
+        (order_id,),
+    ).fetchone()
+    if already is not None:
+        return OrderInventorySyncOut(
+            order_id=order_id,
+            already_synced=True,
+            added_batches=[],
+            skipped_items=[],
+        )
+
+    item_rows = conn.execute(
+        """
+        SELECT
+            oi.product_id,
+            oi.qty,
+            p.name_ar,
+            p.name_en,
+            p.pack_size_value,
+            p.pack_size_unit,
+            pim.ingredient_id
+        FROM public.v_customer_order_items oi
+        JOIN public.products p ON p.id = oi.product_id
+        LEFT JOIN LATERAL (
+            SELECT ingredient_id
+            FROM public.product_ingredient_matches
+            WHERE product_id = p.id
+            ORDER BY is_primary DESC, match_confidence DESC
+            LIMIT 1
+        ) pim ON true
+        WHERE oi.order_id = %s
+          AND oi.substitution_status <> 'replaced'
+        ORDER BY oi.id ASC
+        """,
+        (order_id,),
+    ).fetchall()
+
+    prepared: list[dict[str, Any]] = []
+    skipped_items: list[str] = []
+    for row in item_rows:
+        display_name = (row.get("name_ar") or row.get("name_en") or str(row["product_id"])).strip()
+        ing_row: dict[str, Any] | None = None
+        if row.get("ingredient_id") is not None:
+            ing_row = conn.execute(
+                """
+                SELECT id, canonical_unit, default_storage, name_ar, name_en
+                FROM public.ingredients
+                WHERE id = %s AND is_active = true
+                LIMIT 1
+                """,
+                (row["ingredient_id"],),
+            ).fetchone()
+        if ing_row is None:
+            ing_row = _resolve_ingredient_for_product(conn, row.get("name_ar"), row.get("name_en"))
+        if ing_row is None:
+            skipped_items.append(display_name)
+            continue
+
+        canonical_unit = ing_row["canonical_unit"]
+        item_qty = Decimal(int(row["qty"]))
+        pack_val = row.get("pack_size_value")
+        pack_unit = row.get("pack_size_unit")
+
+        batch_qty: Decimal | None = None
+        batch_unit: str = canonical_unit
+        if pack_val is not None and Decimal(str(pack_val)) > 0 and pack_unit == canonical_unit:
+            batch_qty = (Decimal(str(pack_val)) * item_qty).quantize(
+                _QTY_QUANT, rounding=ROUND_HALF_UP
+            )
+            batch_unit = canonical_unit
+        elif canonical_unit == "pcs":
+            batch_qty = item_qty.quantize(_QTY_QUANT, rounding=ROUND_HALF_UP)
+            batch_unit = "pcs"
+        elif pack_val is not None and Decimal(str(pack_val)) > 0 and pack_unit:
+            conversions = fetch_conversions_for_unit(
+                conn,
+                ingredient_id=ing_row["id"],
+                from_unit=str(pack_unit),
+                to_canonical_unit=canonical_unit,
+            )
+            try:
+                batch_qty = convert_to_canonical(
+                    quantity=(Decimal(str(pack_val)) * item_qty),
+                    from_unit=str(pack_unit),
+                    target_canonical_unit=canonical_unit,
+                    conversions=conversions,
+                    ingredient_id=ing_row["id"],
+                )
+                batch_unit = canonical_unit
+            except (UnverifiedUnitConversionError, ValueError):
+                batch_qty = None
+
+        if batch_qty is None or batch_qty <= 0:
+            skipped_items.append(display_name)
+            continue
+
+        prepared.append(
+            {
+                "ingredient_id": ing_row["id"],
+                "product_id": row["product_id"],
+                "quantity": batch_qty,
+                "unit": batch_unit,
+                "canonical_qty": batch_qty,
+                "canonical_unit": canonical_unit,
+                "storage_location": ing_row["default_storage"],
+            }
+        )
+
+    if not prepared:
+        return OrderInventorySyncOut(
+            order_id=order_id,
+            already_synced=False,
+            added_batches=[],
+            skipped_items=skipped_items,
+        )
+
+    claimed = conn.execute(
+        """
+        INSERT INTO public.order_inventory_syncs (
+            order_id, household_id, synced_by, added_count, skipped_items
+        )
+        VALUES (%s, %s, %s, %s, %s::jsonb)
+        ON CONFLICT (order_id) DO NOTHING
+        RETURNING order_id
+        """,
+        (
+            order_id,
+            household_id,
+            actor_user_id,
+            len(prepared),
+            json.dumps(skipped_items, ensure_ascii=False),
+        ),
+    ).fetchone()
+    if claimed is None:
+        return OrderInventorySyncOut(
+            order_id=order_id,
+            already_synced=True,
+            added_batches=[],
+            skipped_items=[],
+        )
+
+    today_cairo = datetime.now(_CAIRO_TZ).date()
+    added_batches: list[InventoryBatchOut] = []
+    for item in prepared:
+        inserted = conn.execute(
+            """
+            INSERT INTO public.user_inventory (
+                household_id, ingredient_id, product_id,
+                quantity, unit, canonical_qty, canonical_unit,
+                purchased_at, expires_at, storage_location, opened_at,
+                identity_confidence, verification_status, source
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NULL, %s, NULL, 'confirmed', 'unverified', 'store_order')
+            RETURNING id
+            """,
+            (
+                household_id,
+                item["ingredient_id"],
+                item["product_id"],
+                item["quantity"],
+                item["unit"],
+                item["canonical_qty"],
+                item["canonical_unit"],
+                today_cairo,
+                item["storage_location"],
+            ),
+        ).fetchone()
+        view_row = conn.execute(
+            """
+            SELECT
+                inv.id, inv.household_id, inv.ingredient_id,
+                i.name_ar AS ingredient_name_ar,
+                i.name_en AS ingredient_name_en,
+                inv.product_id, inv.quantity, inv.unit,
+                inv.canonical_qty, inv.canonical_unit,
+                inv.purchased_at, inv.expires_at, inv.storage_location,
+                inv.opened_at, inv.is_opened, inv.identity_confidence,
+                inv.verification_status, inv.source,
+                inv.derived_expiry_status, inv.days_until_expiry,
+                inv.created_at, inv.updated_at
+            FROM public.v_user_inventory_status inv
+            LEFT JOIN public.ingredients i ON i.id = inv.ingredient_id
+            WHERE inv.id = %s AND inv.household_id = %s
+            LIMIT 1
+            """,
+            (inserted["id"], household_id),
+        ).fetchone()
+        if view_row is not None:
+            added_batches.append(InventoryBatchOut.model_validate(view_row))
+
+    return OrderInventorySyncOut(
+        order_id=order_id,
+        already_synced=False,
+        added_batches=added_batches,
+        skipped_items=skipped_items,
+    )
