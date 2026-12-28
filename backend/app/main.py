@@ -22,10 +22,15 @@ from app.auth import AuthenticatedUser, get_current_user
 from app.config import Settings, get_settings
 from app.schemas import (
     BarcodeLookupResponse,
+    CartItemUpsert,
+    CartOut,
+    CheckoutCreate,
     ConsumptionDeductionCreate,
     ConsumptionLogOut,
     CopilotAskRequest,
     CopilotAskResponse,
+    CustomerAddressCreate,
+    CustomerAddressOut,
     DietaryConstraintCreate,
     DietaryConstraintOut,
     HealthResponse,
@@ -40,10 +45,12 @@ from app.schemas import (
     InventoryBatchCreate,
     InventoryBatchOut,
     InventoryBatchUpdate,
+    OrderOut,
     ProductPriceCreate,
     ProductPriceOut,
     ProfileOut,
     ProfileUpdate,
+    PublicStoreOut,
     RecipeInteractionCreate,
     RecipeInteractionOut,
     RecipeInteractionSummaryOut,
@@ -114,11 +121,24 @@ from app.services.rate_limit import (
     ingredients_limiter,
 )
 from app.services.units import UnverifiedUnitConversionError
+from app.services.commerce import (
+    AddressNotFoundError,
+    CommerceError,
+    checkout_open_cart,
+    create_address,
+    delete_address,
+    get_open_cart,
+    list_addresses,
+    list_household_orders,
+    list_public_stores_with_settings,
+    remove_cart_item,
+    upsert_cart_item,
+)
 from app.services.store_inventory import (
     StoreInventoryReservationError,
     reserve_checkout_inventory,
 )
-from app.services.storefront import list_storefront_offers
+from app.services.storefront import list_storefront_categories, list_storefront_offers
 from app.services.voice import (
     VoiceTranscriptionError,
     VoiceValidationError,
@@ -203,6 +223,17 @@ def _register_exception_handlers(app: FastAPI) -> None:
         exc: DietaryConstraintNotFoundError,
     ) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(AddressNotFoundError)
+    def handle_address_not_found(
+        _: Request,
+        exc: AddressNotFoundError,
+    ) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(CommerceError)
+    def handle_commerce_error(_: Request, exc: CommerceError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
 
     @app.exception_handler(RateLimitExceededError)
     def handle_rate_limit(_: Request, exc: RateLimitExceededError) -> JSONResponse:
@@ -352,6 +383,33 @@ def create_app(
             return search_ingredients(conn, query=q, category=category, limit=limit)
 
     @app.get(
+        "/api/v1/stores",
+        response_model=list[PublicStoreOut],
+        tags=["storefront"],
+    )
+    def get_public_stores(
+        request: Request,
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[PublicStoreOut]:
+        enforce_ip_rate_limit(request, storefront_limiter, scope="storefront_stores")
+        with db.rls_transaction(user_id=None, role="anon", pool=pool) as conn:
+            return list_public_stores_with_settings(conn)
+
+    @app.get(
+        "/api/v1/stores/{store_id}/categories",
+        response_model=list[str],
+        tags=["storefront"],
+    )
+    def get_store_categories(
+        store_id: UUID,
+        request: Request,
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[str]:
+        enforce_ip_rate_limit(request, storefront_limiter, scope="storefront_categories")
+        with db.rls_transaction(user_id=None, role="anon", pool=pool) as conn:
+            return list_storefront_categories(conn, store_id)
+
+    @app.get(
         "/api/v1/stores/{store_id}/offers",
         response_model=list[StorefrontOfferOut],
         tags=["storefront"],
@@ -375,6 +433,133 @@ def create_app(
                 limit=limit,
                 offset=offset,
             )
+
+    @app.get(
+        "/api/v1/households/{household_id}/addresses",
+        response_model=list[CustomerAddressOut],
+        tags=["commerce"],
+    )
+    def get_household_addresses(
+        household_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[CustomerAddressOut]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return list_addresses(conn, household_id)
+
+    @app.post(
+        "/api/v1/households/{household_id}/addresses",
+        response_model=CustomerAddressOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["commerce"],
+    )
+    def post_household_address(
+        household_id: UUID,
+        payload: CustomerAddressCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> CustomerAddressOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return create_address(conn, household_id, user.id, payload)
+
+    @app.delete(
+        "/api/v1/households/{household_id}/addresses/{address_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["commerce"],
+    )
+    def remove_household_address(
+        household_id: UUID,
+        address_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> None:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            delete_address(conn, household_id, address_id)
+
+    @app.get(
+        "/api/v1/households/{household_id}/stores/{store_id}/cart",
+        response_model=CartOut,
+        tags=["commerce"],
+    )
+    def get_cart(
+        household_id: UUID,
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> CartOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return get_open_cart(conn, household_id, store_id, user.id)
+
+    @app.put(
+        "/api/v1/households/{household_id}/stores/{store_id}/cart/items",
+        response_model=CartOut,
+        tags=["commerce"],
+    )
+    def put_cart_item(
+        household_id: UUID,
+        store_id: UUID,
+        payload: CartItemUpsert,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> CartOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return upsert_cart_item(conn, household_id, store_id, user.id, payload)
+
+    @app.delete(
+        "/api/v1/households/{household_id}/stores/{store_id}/cart/items/{store_offer_id}",
+        response_model=CartOut,
+        tags=["commerce"],
+    )
+    def delete_cart_item(
+        household_id: UUID,
+        store_id: UUID,
+        store_offer_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> CartOut:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return remove_cart_item(conn, household_id, store_id, user.id, store_offer_id)
+
+    @app.post(
+        "/api/v1/households/{household_id}/stores/{store_id}/checkout",
+        response_model=OrderOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["commerce"],
+    )
+    def post_cart_checkout(
+        household_id: UUID,
+        store_id: UUID,
+        payload: CheckoutCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> OrderOut:
+        try:
+            with db.backend_write_transaction(user_id=user.id, pool=pool) as conn:
+                return checkout_open_cart(
+                    conn,
+                    actor_user_id=user.id,
+                    household_id=household_id,
+                    store_id=store_id,
+                    payload=payload,
+                )
+        except StoreInventoryReservationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+    @app.get(
+        "/api/v1/households/{household_id}/orders",
+        response_model=list[OrderOut],
+        tags=["commerce"],
+    )
+    def get_orders(
+        household_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[OrderOut]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return list_household_orders(conn, household_id)
 
     @app.get(
         "/api/v1/products/barcode/{ean}",
@@ -823,14 +1008,9 @@ def create_app(
         payload: CopilotAskRequest,
         settings: Annotated[Settings, Depends(get_settings)],
         pool: Annotated[Any, Depends(get_db_pool)],
-        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     ) -> CopilotAskResponse:
-        if user is not None:
-            enforce_user_rate_limit(user.id, ai_limiter, scope="copilot")
-        else:
-            enforce_ip_rate_limit(request, ai_limiter, scope="copilot")
-
-        _require_household_auth_precheck(payload.household_id, user)
+        enforce_user_rate_limit(user.id, ai_limiter, scope="copilot")
 
         has_comparison_req = bool(
             payload.compare_ingredient_slugs or payload.compare_product_ids
@@ -864,9 +1044,7 @@ def create_app(
                 query_vec = None
 
         # Step B: Short RLS DB transaction (closed BEFORE Gemini LLM generation)
-        role = "authenticated" if user is not None else "anon"
-        user_id = user.id if user is not None else None
-        with db.rls_transaction(user_id=user_id, role=role, pool=pool) as conn:
+        with db.rls_transaction(user_id=user.id, role="authenticated", pool=pool) as conn:
             constraints: Sequence[DietaryConstraintOut] = ()
             active_profile_ids: set[UUID] | None = None
             if payload.household_id is not None:

@@ -307,6 +307,109 @@ export interface HouseholdMemberProfileUpdateInput {
   status?: MemberProfileStatus;
 }
 
+export type PaymentMethod = "cod" | "instapay" | "wallet";
+export type OrderStatus = "pending" | "confirmed" | "picking" | "packed" | "cancelled";
+
+export interface PublicStore {
+  id: string;
+  name_ar: string;
+  name_en: string | null;
+  delivery_fee_egp: string;
+}
+
+export interface CustomerAddress {
+  id: string;
+  household_id: string;
+  user_id: string;
+  label: string;
+  district: string;
+  street: string;
+  building: string;
+  floor: string | null;
+  apartment: string | null;
+  landmark: string | null;
+  phone: string;
+  lat: string;
+  lng: string;
+  is_default: boolean;
+  is_shared_with_household: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerAddressInput {
+  label?: string;
+  district: string;
+  street: string;
+  building: string;
+  floor?: string | null;
+  apartment?: string | null;
+  landmark?: string | null;
+  phone: string;
+  is_default?: boolean;
+  is_shared_with_household?: boolean;
+}
+
+export interface CartItemOut {
+  id: string;
+  store_offer_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  image_url: string | null;
+  qty: number;
+  unit_price_egp: string;
+  markdown_pct: string;
+  sell_price_egp: string;
+  line_total_egp: string;
+  sellable_qty: number;
+}
+
+export interface CartOut {
+  cart_id: string | null;
+  store_id: string;
+  household_id: string;
+  items: CartItemOut[];
+  subtotal_egp: string;
+  delivery_fee_egp: string;
+  estimated_total_egp: string;
+}
+
+export interface CheckoutInput {
+  address_id: string;
+  payment_method: PaymentMethod;
+  payment_reference?: string | null;
+}
+
+export interface CustomerOrderItemOut {
+  id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  image_url: string | null;
+  qty: number;
+  picked_qty: number;
+  unit_price_egp: string;
+  item_discount_egp: string;
+  substitution_status: string;
+}
+
+export interface OrderOut {
+  id: string;
+  order_number: string;
+  store_id: string;
+  household_id: string;
+  status: OrderStatus;
+  payment_method: PaymentMethod;
+  gross_sales_egp: string;
+  order_discount_egp: string;
+  customer_delivery_fee_egp: string;
+  payable_total_egp: string;
+  created_at: string;
+  items: CustomerOrderItemOut[];
+  reservations_count: number;
+}
+
 export interface RecipeInteractionSummary {
   saved_recipe_ids: string[];
   disliked_recipe_ids: string[];
@@ -530,6 +633,9 @@ export const api = {
   profile: (token: string) => request<UserProfile>("/api/v1/profile", {}, token),
   updateProfile: (payload: UserProfileUpdateInput, token: string) =>
     request<UserProfile>("/api/v1/profile", { method: "PATCH", body: JSON.stringify(payload) }, token),
+  stores: () => request<PublicStore[]>("/api/v1/stores"),
+  storeCategories: (storeId: string) =>
+    request<string[]>(`/api/v1/stores/${encodeURIComponent(storeId)}/categories`),
   storefrontOffers: (
     storeId: string,
     options: { query?: string; category?: string; limit?: number; offset?: number } = {},
@@ -544,6 +650,69 @@ export const api = {
       `/api/v1/stores/${encodeURIComponent(storeId)}/offers${query ? `?${query}` : ""}`,
     );
   },
+  addresses: (householdId: string, token: string) =>
+    request<CustomerAddress[]>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/addresses`,
+      {},
+      token,
+    ),
+  createAddress: (householdId: string, payload: CustomerAddressInput, token: string) =>
+    request<CustomerAddress>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/addresses`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteAddress: (householdId: string, addressId: string, token: string) =>
+    request<void>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/addresses/${encodeURIComponent(addressId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  cart: (householdId: string, storeId: string, token: string) =>
+    request<CartOut>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/stores/${encodeURIComponent(storeId)}/cart`,
+      {},
+      token,
+    ),
+  upsertCartItem: (
+    householdId: string,
+    storeId: string,
+    payload: { store_offer_id: string; qty: number },
+    token: string,
+  ) =>
+    request<CartOut>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/stores/${encodeURIComponent(storeId)}/cart/items`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    ),
+  removeCartItem: (
+    householdId: string,
+    storeId: string,
+    storeOfferId: string,
+    token: string,
+  ) =>
+    request<CartOut>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/stores/${encodeURIComponent(storeId)}/cart/items/${encodeURIComponent(storeOfferId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  checkoutCart: (
+    householdId: string,
+    storeId: string,
+    payload: CheckoutInput,
+    token: string,
+  ) =>
+    request<OrderOut>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/stores/${encodeURIComponent(storeId)}/checkout`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  orders: (householdId: string, token: string) =>
+    request<OrderOut[]>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders`,
+      {},
+      token,
+    ),
   households: (token: string) => request<Household[]>("/api/v1/households", {}, token),
   createHousehold: (
     payload: { name: string; household_size?: number; default_budget_egp?: string | null },

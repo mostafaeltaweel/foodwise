@@ -4,8 +4,10 @@ import {
   InlineVoiceMicButton,
   PlusIcon,
   ShareIcon,
+  StoreIcon,
   TrashIcon,
 } from "./components/Icons";
+import { COPY, type Lang } from "./lib/i18n";
 import {
   findMatchingShoppingItems,
   parseShoppingConversationTurn,
@@ -125,6 +127,7 @@ export function formatShoppingListText(items: ShoppingNeedItem[], householdName?
 }
 
 export function ShoppingListPanel({
+  lang = "ar",
   token,
   items,
   householdName,
@@ -135,7 +138,9 @@ export function ShoppingListPanel({
   onRemoveItem,
   onClearChecked,
   onMoveToInventory,
+  onShopInStore,
 }: {
+  lang?: Lang;
   token?: string | null;
   items: ShoppingNeedItem[];
   householdName: string;
@@ -146,7 +151,9 @@ export function ShoppingListPanel({
   onRemoveItem: (id: string) => void;
   onClearChecked: () => void;
   onMoveToInventory: (item: ShoppingNeedItem) => void;
+  onShopInStore?: (itemName: string) => void;
 }) {
+  const t = COPY[lang];
   const [chatInput, setChatInput] = useState("");
   const [statusNote, setStatusNote] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [nameInput, setNameInput] = useState("");
@@ -308,8 +315,8 @@ export function ShoppingListPanel({
       <section className="fw-card space-y-5 p-5 sm:p-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-xl font-extrabold text-ink sm:text-2xl">مشترياتي</h2>
-            <p className="text-sm text-muted">اكتب الأصناف أو اضغط الميكروفون لإضافتها بسرعة.</p>
+            <h2 className="text-xl font-extrabold text-ink sm:text-2xl">{t.shoppingTitle}</h2>
+            <p className="text-sm text-muted">{t.shoppingSubtitle}</p>
           </div>
           {items.length > 0 && (
             <div className="flex items-center gap-2">
@@ -531,13 +538,23 @@ export function ShoppingListPanel({
                   {item.note && <p className="mt-0.5 text-xs text-muted">{item.note}</p>}
                 </div>
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onShopInStore && (
+                  <button
+                    type="button"
+                    onClick={() => onShopInStore(item.name_ar)}
+                    className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-brand/30 bg-brand-soft px-3 text-xs font-bold text-brand hover:bg-brand hover:text-white"
+                  >
+                    <StoreIcon className="h-3.5 w-3.5" />
+                    <span>{t.shopInStore}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onToggleChecked(item.id)}
                   className="min-h-9 rounded-xl border border-safe/30 bg-safe-soft px-3 text-xs font-bold text-safe hover:bg-safe hover:text-white"
                 >
-                  تم الشراء
+                  {lang === "ar" ? "تم الشراء" : "Bought"}
                 </button>
                 <button
                   type="button"

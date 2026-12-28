@@ -41,6 +41,8 @@ MembershipStatus = Literal["active", "invited", "removed"]
 AgeGroup = Literal["infant", "child", "teen", "adult", "senior"]
 MemberProfileStatus = Literal["active", "away", "moved_out", "passed_away"]
 RecipeInteractionEvent = Literal["view", "save", "cook", "skip", "dislike"]
+PaymentMethod = Literal["cod", "instapay", "wallet"]
+OrderStatus = Literal["pending", "confirmed", "picking", "packed", "cancelled"]
 ConstraintType = Literal["allergen", "diet"]
 ConstraintSeverity = Literal["strict", "avoid"]
 AllergenCode = Literal[
@@ -772,3 +774,113 @@ class RecipeInteractionSummaryOut(_ReadModel):
     disliked_recipe_ids: list[UUID] = Field(default_factory=list)
     cooked_recipe_ids: list[UUID] = Field(default_factory=list)
     cooked_this_week_count: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Context 3 — Public Stores, Addresses, Carts, Checkout & Orders
+# ---------------------------------------------------------------------------
+class PublicStoreOut(_ReadModel):
+    id: UUID
+    name_ar: str
+    name_en: str | None = None
+    delivery_fee_egp: Decimal = Decimal("0.00")
+
+
+class CustomerAddressCreate(_StrictInput):
+    label: str = Field(default="home", min_length=1, max_length=60)
+    district: str = Field(min_length=1, max_length=120)
+    street: str = Field(min_length=1, max_length=200)
+    building: str = Field(min_length=1, max_length=60)
+    floor: str | None = Field(default=None, max_length=30)
+    apartment: str | None = Field(default=None, max_length=30)
+    landmark: str | None = Field(default=None, max_length=200)
+    phone: str = Field(min_length=6, max_length=32)
+    lat: Decimal = Field(default=Decimal("30.044400"), ge=Decimal("-90"), le=Decimal("90"))
+    lng: Decimal = Field(default=Decimal("31.235700"), ge=Decimal("-180"), le=Decimal("180"))
+    is_default: bool = False
+    is_shared_with_household: bool = True
+
+
+class CustomerAddressOut(_ReadModel):
+    id: UUID
+    household_id: UUID
+    user_id: UUID
+    label: str
+    district: str
+    street: str
+    building: str
+    floor: str | None = None
+    apartment: str | None = None
+    landmark: str | None = None
+    phone: str
+    lat: Decimal
+    lng: Decimal
+    is_default: bool
+    is_shared_with_household: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class CartItemUpsert(_StrictInput):
+    store_offer_id: UUID
+    qty: int = Field(ge=0, le=50)
+
+
+class CartItemOut(_ReadModel):
+    id: UUID
+    store_offer_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    image_url: str | None = None
+    qty: int
+    unit_price_egp: Decimal
+    markdown_pct: Decimal
+    sell_price_egp: Decimal
+    line_total_egp: Decimal
+    sellable_qty: int
+
+
+class CartOut(_ReadModel):
+    cart_id: UUID | None = None
+    store_id: UUID
+    household_id: UUID
+    items: list[CartItemOut] = Field(default_factory=list)
+    subtotal_egp: Decimal = Decimal("0.00")
+    delivery_fee_egp: Decimal = Decimal("0.00")
+    estimated_total_egp: Decimal = Decimal("0.00")
+
+
+class CheckoutCreate(_StrictInput):
+    address_id: UUID
+    payment_method: PaymentMethod
+    payment_reference: str | None = Field(default=None, max_length=120)
+
+
+class CustomerOrderItemOut(_ReadModel):
+    id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    image_url: str | None = None
+    qty: int
+    picked_qty: int
+    unit_price_egp: Decimal
+    item_discount_egp: Decimal
+    substitution_status: str
+
+
+class OrderOut(_ReadModel):
+    id: UUID
+    order_number: str
+    store_id: UUID
+    household_id: UUID
+    status: OrderStatus
+    payment_method: PaymentMethod
+    gross_sales_egp: Decimal
+    order_discount_egp: Decimal
+    customer_delivery_fee_egp: Decimal
+    payable_total_egp: Decimal
+    created_at: datetime
+    items: list[CustomerOrderItemOut] = Field(default_factory=list)
+    reservations_count: int = 0

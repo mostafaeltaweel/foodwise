@@ -26,6 +26,15 @@ import {
   type UserProfile,
 } from "./lib/api";
 import { FamilyHubPanel } from "./FamilyHubPanel";
+import { StorefrontPanel } from "./StorefrontPanel";
+import {
+  COPY,
+  applyDocumentLang,
+  loadStoredLang,
+  pickLocalized,
+  saveStoredLang,
+  type Lang,
+} from "./lib/i18n";
 import {
   ShoppingListPanel,
   buildShoppingNeedItem,
@@ -49,16 +58,18 @@ import {
   CloseIcon,
   HeartIcon,
   InlineVoiceMicButton,
+  LockIcon,
   SearchIcon,
   ShieldCheckIcon,
   ShoppingBagIcon,
   SparklessChatIcon,
+  StoreIcon,
   ThumbsDownIcon,
   UserIcon,
 } from "./components/Icons";
 import { supabase } from "./lib/supabase";
 
-type Tab = "copilot" | "search" | "shopping" | "inventory" | "barcode" | "account";
+type Tab = "copilot" | "search" | "store" | "shopping" | "inventory" | "barcode" | "account";
 type HouseholdLoadState = "idle" | "loading" | "ready" | "error";
 type AuthMode = "sign-in" | "sign-up" | "forgot";
 type AuthBannerState = { tone: "danger" | "ok" | "warn"; text: string };
@@ -1219,6 +1230,7 @@ interface CopilotConversationTurn {
 }
 
 function CopilotPanel({
+  lang,
   token,
   householdId,
   firstName,
@@ -1232,8 +1244,10 @@ function CopilotPanel({
   onToggleDislike,
   onAddShoppingNeeds,
   onOpenShoppingList,
+  onOpenAccount,
   scopeBar,
 }: {
+  lang: Lang;
   token: string | null;
   householdId: string | null;
   firstName: string | null;
@@ -1247,8 +1261,10 @@ function CopilotPanel({
   onToggleDislike: (recipe: RecipeHit) => void;
   onAddShoppingNeeds: (items: NewShoppingNeedInput[]) => void;
   onOpenShoppingList: () => void;
+  onOpenAccount: () => void;
   scopeBar?: React.ReactNode;
 }) {
+  const t = COPY[lang];
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState<CopilotConversationTurn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -1381,6 +1397,30 @@ function CopilotPanel({
     }
   };
 
+  // Strict login gate: Assistant is ONLY available to authenticated users
+  if (!token) {
+    return (
+      <div className="fw-enter mx-auto w-full max-w-xl">
+        <section className="fw-card space-y-5 p-8 text-center sm:p-10">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-soft text-brand">
+            <LockIcon className="h-7 w-7" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-2xl font-extrabold text-ink">{t.copilotLockTitle}</h2>
+            <p className="mx-auto max-w-md text-sm leading-relaxed text-muted">{t.copilotLockDesc}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            className="min-h-12 rounded-2xl bg-brand px-7 text-sm font-bold text-white shadow-sm hover:bg-brand-hover"
+          >
+            {t.copilotLockCta}
+          </button>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="fw-enter mx-auto w-full max-w-4xl space-y-6">
       {scopeBar}
@@ -1388,10 +1428,10 @@ function CopilotPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <h2 className="text-2xl font-extrabold text-ink">
-              {arabicTimeGreeting()}{firstName ? ` ${firstName}` : ""}
+              {lang === "en" ? `Hello${firstName ? ` ${firstName}` : ""}` : `${arabicTimeGreeting()}${firstName ? ` ${firstName}` : ""}`}
             </h2>
             <p className="text-sm text-muted">
-              ابحث عن وصفة، قارن القيم الغذائية، أو أضف لمشترياتك.
+              {t.copilotSubtitle}
             </p>
           </div>
           {turns.length > 0 && (
@@ -1627,6 +1667,7 @@ function CopilotPanel({
 }
 
 function SearchPanel({
+  lang,
   token,
   householdId,
   hasVerifiedConstraints,
@@ -1646,6 +1687,7 @@ function SearchPanel({
   onOpenShoppingList,
   scopeBar,
 }: {
+  lang: Lang;
   token: string | null;
   householdId: string | null;
   hasVerifiedConstraints: boolean;
@@ -1665,6 +1707,7 @@ function SearchPanel({
   onOpenShoppingList: () => void;
   scopeBar?: React.ReactNode;
 }) {
+  const t = COPY[lang];
   const [q, setQ] = useState(initialQuery ?? "");
   const [cuisine, setCuisine] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -1757,13 +1800,17 @@ function SearchPanel({
       <section className="fw-card space-y-5 p-5 sm:p-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
-            <h2 className="text-2xl font-extrabold text-ink">الوصفات</h2>
-            <p className="text-sm text-muted">ابحث باسم الأكلة أو بأي مكوّن متوفر لديك.</p>
+            <h2 className="text-2xl font-extrabold text-ink">{t.recipesTitle}</h2>
+            <p className="text-sm text-muted">{t.recipesSubtitle}</p>
           </div>
           {cookedThisWeek > 0 && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-safe/25 bg-safe-soft px-3.5 py-1.5 text-xs font-bold text-safe">
               <ChefHatIcon className="h-4 w-4" />
-              <span>طبختم {cookedThisWeek} {cookedThisWeek === 1 ? "وصفة" : "وصفات"} هذا الأسبوع</span>
+              <span>
+                {lang === "en"
+                  ? `Cooked ${cookedThisWeek} ${cookedThisWeek === 1 ? "meal" : "meals"} this week`
+                  : `طبختم ${cookedThisWeek} ${cookedThisWeek === 1 ? "وصفة" : "وصفات"} هذا الأسبوع`}
+              </span>
             </span>
           )}
         </div>
@@ -1778,7 +1825,7 @@ function SearchPanel({
           </span>
           <input
             className="fw-bare-input min-h-10 min-w-0 flex-1 px-1 text-sm text-ink placeholder:text-muted/80 sm:text-base"
-            placeholder="ابحث عن وصفة (كشري، ملوخية، فول)..."
+            placeholder={t.recipesPlaceholder}
             value={(recipeVoice.listening || recipeVoice.transcribing) && recipeVoice.interimText ? recipeVoice.interimText : q}
             readOnly={recipeVoice.listening || recipeVoice.transcribing}
             onChange={(e) => setQ(e.target.value)}
@@ -1793,7 +1840,7 @@ function SearchPanel({
             disabled={busy || recipeVoice.listening || recipeVoice.transcribing}
             className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white shadow-xs hover:bg-brand-hover disabled:opacity-40"
           >
-            {busy ? "جاري البحث..." : "بحث"}
+            {busy ? t.searching : t.search}
           </button>
         </form>
 
@@ -1813,7 +1860,7 @@ function SearchPanel({
               cuisine === "" && !favoritesOnly ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
             }`}
           >
-            الكل
+            {t.all}
           </button>
           <button
             type="button"
@@ -1826,7 +1873,7 @@ function SearchPanel({
             }`}
           >
             <HeartIcon className="h-3.5 w-3.5" filled={favoritesOnly} />
-            <span>المفضلة ({savedRecipeIds.size})</span>
+            <span>{t.favorites} ({savedRecipeIds.size})</span>
           </button>
           {RECIPE_CUISINES.map((option) => {
             const active = cuisine === option.value;
@@ -1947,15 +1994,15 @@ function SearchPanel({
                   </div>
                   <div className="flex flex-1 flex-col justify-between gap-4 p-5">
                     <button type="button" onClick={() => setSelectedRecipe(r)} className="space-y-2.5 text-right">
-                      <h3 className="text-lg font-extrabold text-ink group-hover:text-brand">{r.title_ar}</h3>
+                      <h3 className="text-lg font-extrabold text-ink group-hover:text-brand">{pickLocalized(lang, r.title_ar, r.title_en)}</h3>
                       <div className="flex flex-wrap items-center gap-2">
                         <AllergenSafetyPill hasVerifiedConstraints={verifiedSafe} />
                         <span className="rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-semibold text-muted">
-                          {r.ingredients.length} مكوّن
+                          {r.ingredients.length} {lang === "en" ? "ingredients" : "مكوّن"}
                         </span>
                         {isCooked && (
                           <span className="rounded-full bg-safe-soft px-2.5 py-1 text-xs font-bold text-safe">
-                            طُبخت
+                            {t.cookedDone}
                           </span>
                         )}
                       </div>
@@ -1977,7 +2024,7 @@ function SearchPanel({
                         onClick={() => setSelectedRecipe(r)}
                         className="text-brand hover:underline"
                       >
-                        التفاصيل والخطوات
+                        {t.detailsAndSteps}
                       </button>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -1986,7 +2033,7 @@ function SearchPanel({
                           className="inline-flex items-center gap-1 rounded-lg bg-safe-soft px-2.5 py-1 text-[11px] font-bold text-safe hover:bg-safe hover:text-white"
                         >
                           <CheckCircleIcon className="h-3.5 w-3.5" />
-                          <span>طبخناها</span>
+                          <span>{t.cookedToday}</span>
                         </button>
                         <button
                           type="button"
@@ -3299,8 +3346,18 @@ function InventoryPanel({
 }
 
 export default function App() {
+  const [lang, setLang] = useState<Lang>(() => loadStoredLang());
+  const t = COPY[lang];
   const warm = useBackendWarmup();
   const [tab, setTab] = useState<Tab>("copilot");
+  const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
+  const [storeCartCount, setStoreCartCount] = useState(0);
+
+  useEffect(() => {
+    applyDocumentLang(lang);
+    saveStoredLang(lang);
+  }, [lang]);
+
   const [session, setSession] = useState<Session | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
@@ -3490,6 +3547,9 @@ export default function App() {
         setProfile(userProfile);
         setProfileNameInput(userProfile.full_name ?? "");
         setProfilePhoneInput(userProfile.phone ?? "");
+        if (userProfile.preferred_lang === "en" || userProfile.preferred_lang === "ar") {
+          setLang(userProfile.preferred_lang);
+        }
       })
       .catch(() => undefined);
 
@@ -3772,12 +3832,21 @@ export default function App() {
     ) : null;
   const firstName = profile?.full_name?.trim().split(/\s+/)[0] || null;
 
+  const toggleLang = useCallback(() => {
+    const nextLang: Lang = lang === "ar" ? "en" : "ar";
+    setLang(nextLang);
+    if (token) {
+      void api.updateProfile({ preferred_lang: nextLang }, token).catch(() => undefined);
+    }
+  }, [lang, token]);
+
   const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
-    { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: "المساعد" },
-    { key: "search", icon: <BookOpenIcon className="h-4.5 w-4.5" />, label: "الوصفات" },
-    { key: "shopping", icon: <ShoppingBagIcon className="h-4.5 w-4.5" />, label: "مشترياتي", badge: pendingShoppingCount },
-    { key: "inventory", icon: <ArchiveBoxIcon className="h-4.5 w-4.5" />, label: "مخزوني" },
-    { key: "barcode", icon: <BarcodeScanIcon className="h-4.5 w-4.5" />, label: "الباركود" },
+    { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: t.navCopilot },
+    { key: "search", icon: <BookOpenIcon className="h-4.5 w-4.5" />, label: t.navRecipes },
+    { key: "store", icon: <StoreIcon className="h-4.5 w-4.5" />, label: t.navStore, badge: storeCartCount },
+    { key: "shopping", icon: <ShoppingBagIcon className="h-4.5 w-4.5" />, label: t.navShopping, badge: pendingShoppingCount },
+    { key: "inventory", icon: <ArchiveBoxIcon className="h-4.5 w-4.5" />, label: t.navInventory },
+    { key: "barcode", icon: <BarcodeScanIcon className="h-4.5 w-4.5" />, label: t.navBarcode },
   ];
 
   return (
@@ -3799,30 +3868,40 @@ export default function App() {
               className="h-12 w-auto max-w-[180px] rounded-2xl bg-white px-3 py-1.5 object-contain shadow-xs sm:h-14"
             />
             <div className="space-y-0.5">
-              <p className="text-sm font-extrabold text-white sm:text-base">مطبخك اليومي</p>
+              <p className="text-sm font-extrabold text-white sm:text-base">{t.brandSubtitle}</p>
               <p className="text-xs font-medium text-white/90 sm:text-sm">
-                مخزونك · وصفاتك · مشتريات البيت
+                {t.brandTagline}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setTab("account")}
-            className={`inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold shadow-xs sm:w-auto ${
-              tab === "account"
-                ? "bg-ink text-white"
-                : "bg-white text-brand hover:bg-brand-soft"
-            }`}
-          >
-            <UserIcon className="h-4 w-4" />
-            <span>{session ? (firstName ? firstName : "حسابي") : "دخول"}</span>
-          </button>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <button
+              type="button"
+              onClick={toggleLang}
+              aria-label={lang === "ar" ? "Switch to English" : "التبديل للعربية"}
+              className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-2xl border border-white/40 bg-white/15 px-4 text-xs font-extrabold text-white backdrop-blur-xs hover:bg-white/25"
+            >
+              {lang === "ar" ? "EN" : "AR"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("account")}
+              className={`inline-flex min-h-11 flex-1 shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold shadow-xs sm:flex-none ${
+                tab === "account"
+                  ? "bg-ink text-white"
+                  : "bg-white text-brand hover:bg-brand-soft"
+              }`}
+            >
+              <UserIcon className="h-4 w-4" />
+              <span>{session ? (firstName ? firstName : t.accountBtn) : t.loginBtn}</span>
+            </button>
+          </div>
         </div>
       </header>
 
       <nav
-        aria-label="التنقل الرئيسي"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-3xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
+        aria-label={lang === "ar" ? "التنقل الرئيسي" : "Main navigation"}
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-2xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-4xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
       >
         {navItems.map((item) => {
           const active = tab === item.key;
@@ -3832,7 +3911,7 @@ export default function App() {
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => setTab(item.key)}
-              className={`relative flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-xs font-bold md:flex-row md:gap-2 md:px-4 md:text-sm ${
+              className={`relative flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[11px] font-bold md:flex-row md:gap-2 md:px-3 md:text-sm ${
                 active ? "bg-brand text-white shadow-xs" : "text-muted hover:bg-brand-soft/60 hover:text-brand"
               }`}
             >
@@ -3840,7 +3919,7 @@ export default function App() {
               <span>{item.label}</span>
               {item.badge !== undefined && item.badge > 0 && (
                 <span
-                  className={`rounded-full px-1.5 py-0.2 text-[11px] font-extrabold ${
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
                     active ? "bg-white text-brand" : "bg-brand text-white"
                   }`}
                 >
@@ -3852,10 +3931,10 @@ export default function App() {
         })}
       </nav>
 
-      {warm === "warming" && <Banner tone="warn">جاري تشغيل الخادم (قد يستغرق لحظات في أول زيارة)...</Banner>}
-      {warm === "down" && <Banner tone="danger">تعذّر الاتصال بالخادم حاليًا. حاول تحديث الصفحة بعد لحظات.</Banner>}
-      {token && householdLoadState === "loading" && <Banner tone="warn">جاري تحميل بيانات الأسرة...</Banner>}
-      {token && householdLoadState === "error" && <Banner tone="danger">تعذر تحميل الأسرة. حاول تسجيل الدخول مرة أخرى.</Banner>}
+      {warm === "warming" && <Banner tone="warn">{t.serverWarming}</Banner>}
+      {warm === "down" && <Banner tone="danger">{t.serverDown}</Banner>}
+      {token && householdLoadState === "loading" && <Banner tone="warn">{t.householdLoading}</Banner>}
+      {token && householdLoadState === "error" && <Banner tone="danger">{t.householdError}</Banner>}
 
       {tab !== "account" && token && householdLoadState === "ready" && (
         <div
@@ -3867,9 +3946,9 @@ export default function App() {
         >
           {!householdId ? (
             <>
-              <span className="font-medium text-ink">أنشئ أسرتك لتفعيل حماية الحساسية والمخزون المنزلي.</span>
+              <span className="font-medium text-ink">{t.setupHouseholdPrompt}</span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
-                إعداد الأسرة
+                {t.setupHouseholdCta}
               </button>
             </>
           ) : hasVerifiedConstraints ? (
@@ -4024,6 +4103,7 @@ export default function App() {
 
         {tab === "copilot" && (
           <CopilotPanel
+            lang={lang}
             token={token}
             householdId={householdId}
             firstName={firstName}
@@ -4037,11 +4117,24 @@ export default function App() {
             onToggleDislike={handleToggleDislikeRecipe}
             onAddShoppingNeeds={addShoppingNeeds}
             onOpenShoppingList={() => setTab("shopping")}
+            onOpenAccount={() => setTab("account")}
             scopeBar={mealScopeBarNode}
+          />
+        )}
+        {tab === "store" && (
+          <StorefrontPanel
+            lang={lang}
+            token={token}
+            householdId={householdId}
+            initialQuery={storeSeedQuery}
+            onConsumeInitialQuery={() => setStoreSeedQuery(null)}
+            onCartCountChange={setStoreCartCount}
+            onOpenAccount={() => setTab("account")}
           />
         )}
         {tab === "search" && (
           <SearchPanel
+            lang={lang}
             token={token}
             householdId={householdId}
             hasVerifiedConstraints={hasVerifiedConstraints}
@@ -4064,6 +4157,7 @@ export default function App() {
         )}
         {tab === "shopping" && (
           <ShoppingListPanel
+            lang={lang}
             token={token}
             items={shoppingItems}
             householdName={householdName}
@@ -4079,6 +4173,10 @@ export default function App() {
                 suggestedQuantity: /^\d+(?:\.\d+)?$/.test(item.quantity) ? item.quantity : "",
               });
               setTab("inventory");
+            }}
+            onShopInStore={(itemName) => {
+              setStoreSeedQuery(itemName);
+              setTab("store");
             }}
           />
         )}

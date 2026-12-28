@@ -1,0 +1,637 @@
+"""Store commerce service: public stores, addresses, carts, atomic checkout & orders.
+
+All money math uses exact `Decimal` with `ROUND_HALF_UP` to 0.01 EGP (zero LLM math).
+Checkout executes inside `db.backend_write_transaction()` (`foodwise_backend` role),
+creating the order + immutable price/cost snapshots and reserving verified batches
+atomically via `reserve_checkout_inventory()`.
+Customer-facing responses NEVER include `cost_price_egp` or `unit_cost_egp`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
+import json
+from typing import Any
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+from app.schemas import (
+    CartItemOut,
+    CartItemUpsert,
+    CartOut,
+    CheckoutCreate,
+    CustomerAddressCreate,
+    CustomerAddressOut,
+    CustomerOrderItemOut,
+    OrderOut,
+    PublicStoreOut,
+)
+from app.services.store_inventory import reserve_checkout_inventory
+
+_QUANT = Decimal("0.01")
+_HUNDRED = Decimal("100")
+_CAIRO_TZ = ZoneInfo("Africa/Cairo")
+
+_ADDRESS_COLUMNS = (
+    "id, household_id, user_id, label, district, street, building, "
+    "floor, apartment, landmark, phone, lat, lng, is_default, "
+    "is_shared_with_household, created_at, updated_at"
+)
+
+
+class CommerceError(ValueError):
+    """Base error for cart/checkout validation and stock conflicts."""
+
+
+class AddressNotFoundError(LookupError):
+    """Raised when a customer address is missing or invisible under RLS."""
+
+
+class CartEmptyError(CommerceError):
+    """Raised when attempting to check out an empty or missing open cart."""
+
+
+class OfferOutOfStockError(CommerceError):
+    """Raised when requested cart quantity exceeds verified sellable stock."""
+
+
+def _compute_sell_price(price_egp: Decimal, markdown_pct: Decimal) -> Decimal:
+    return (price_egp * (_HUNDRED - markdown_pct) / _HUNDRED).quantize(
+        _QUANT, rounding=ROUND_HALF_UP
+    )
+
+
+def _get_store_delivery_fee(conn: Any, store_id: UUID) -> Decimal:
+    row = conn.execute(
+        """
+        SELECT customer_delivery_fee_egp
+        FROM public.store_settings
+        WHERE store_id = %s
+        LIMIT 1
+        """,
+        (store_id,),
+    ).fetchone()
+    if row is None or row.get("customer_delivery_fee_egp") is None:
+        return Decimal("0.00")
+    return Decimal(str(row["customer_delivery_fee_egp"])).quantize(_QUANT)
+
+
+def list_public_stores_with_settings(conn: Any) -> list[PublicStoreOut]:
+    """Return active stores with their customer delivery fee (safe for anon & auth)."""
+    rows = conn.execute(
+        """
+        SELECT
+            s.id,
+            s.name_ar,
+            s.name_en,
+            COALESCE(ss.customer_delivery_fee_egp, 0.00) AS delivery_fee_egp
+        FROM public.stores s
+        LEFT JOIN public.store_settings ss ON ss.store_id = s.id
+        WHERE s.is_active = true
+        ORDER BY s.name_ar ASC, s.id ASC
+        """
+    ).fetchall()
+    return [PublicStoreOut.model_validate(row) for row in rows]
+
+
+def list_addresses(conn: Any, household_id: UUID) -> list[CustomerAddressOut]:
+    rows = conn.execute(
+        f"""
+        SELECT {_ADDRESS_COLUMNS}
+        FROM public.customer_addresses
+        WHERE household_id = %s
+        ORDER BY is_default DESC, created_at DESC
+        """,
+        (household_id,),
+    ).fetchall()
+    return [CustomerAddressOut.model_validate(row) for row in rows]
+
+
+def create_address(
+    conn: Any,
+    household_id: UUID,
+    user_id: UUID,
+    payload: CustomerAddressCreate,
+) -> CustomerAddressOut:
+    if payload.is_default:
+        conn.execute(
+            """
+            UPDATE public.customer_addresses
+            SET is_default = false
+            WHERE household_id = %s AND user_id = %s AND is_default = true
+            """,
+            (household_id, user_id),
+        )
+    row = conn.execute(
+        f"""
+        INSERT INTO public.customer_addresses (
+            household_id, user_id, label, district, street, building,
+            floor, apartment, landmark, phone, lat, lng,
+            is_default, is_shared_with_household
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING {_ADDRESS_COLUMNS}
+        """,
+        (
+            household_id,
+            user_id,
+            payload.label.strip(),
+            payload.district.strip(),
+            payload.street.strip(),
+            payload.building.strip(),
+            payload.floor.strip() if payload.floor else None,
+            payload.apartment.strip() if payload.apartment else None,
+            payload.landmark.strip() if payload.landmark else None,
+            payload.phone.strip(),
+            payload.lat,
+            payload.lng,
+            payload.is_default,
+            payload.is_shared_with_household,
+        ),
+    ).fetchone()
+    return CustomerAddressOut.model_validate(row)
+
+
+def delete_address(conn: Any, household_id: UUID, address_id: UUID) -> None:
+    row = conn.execute(
+        """
+        DELETE FROM public.customer_addresses
+        WHERE id = %s AND household_id = %s
+        RETURNING id
+        """,
+        (address_id, household_id),
+    ).fetchone()
+    if row is None:
+        raise AddressNotFoundError(f"Address not found: {address_id}")
+
+
+def get_open_cart(
+    conn: Any,
+    household_id: UUID,
+    store_id: UUID,
+    user_id: UUID,
+) -> CartOut:
+    delivery_fee = _get_store_delivery_fee(conn, store_id)
+    cart_row = conn.execute(
+        """
+        SELECT id
+        FROM public.carts
+        WHERE household_id = %s AND store_id = %s AND user_id = %s AND status = 'open'
+        LIMIT 1
+        """,
+        (household_id, store_id, user_id),
+    ).fetchone()
+    if cart_row is None:
+        return CartOut(
+            cart_id=None,
+            store_id=store_id,
+            household_id=household_id,
+            items=[],
+            subtotal_egp=Decimal("0.00"),
+            delivery_fee_egp=delivery_fee,
+            estimated_total_egp=Decimal("0.00"),
+        )
+
+    rows = conn.execute(
+        """
+        SELECT
+            ci.id,
+            ci.store_offer_id,
+            so.product_id,
+            p.name_ar,
+            p.name_en,
+            p.image_url,
+            ci.qty,
+            so.price_egp AS unit_price_egp,
+            so.markdown_pct,
+            so.sellable_qty
+        FROM public.cart_items ci
+        JOIN public.v_public_store_offers so ON so.store_offer_id = ci.store_offer_id
+        JOIN public.products p ON p.id = so.product_id
+        WHERE ci.cart_id = %s
+        ORDER BY ci.created_at ASC, ci.id ASC
+        """,
+        (cart_row["id"],),
+    ).fetchall()
+
+    items: list[CartItemOut] = []
+    subtotal = Decimal("0.00")
+    for row in rows:
+        price = Decimal(str(row["unit_price_egp"])).quantize(_QUANT)
+        markdown = Decimal(str(row["markdown_pct"])).quantize(_QUANT)
+        sell_price = _compute_sell_price(price, markdown)
+        qty = int(row["qty"])
+        line_total = (sell_price * qty).quantize(_QUANT, rounding=ROUND_HALF_UP)
+        subtotal += line_total
+        items.append(
+            CartItemOut(
+                id=row["id"],
+                store_offer_id=row["store_offer_id"],
+                product_id=row["product_id"],
+                name_ar=row["name_ar"],
+                name_en=row["name_en"],
+                image_url=row["image_url"],
+                qty=qty,
+                unit_price_egp=price,
+                markdown_pct=markdown,
+                sell_price_egp=sell_price,
+                line_total_egp=line_total,
+                sellable_qty=int(row["sellable_qty"]),
+            )
+        )
+
+    total = (subtotal + delivery_fee).quantize(_QUANT) if items else Decimal("0.00")
+    return CartOut(
+        cart_id=cart_row["id"],
+        store_id=store_id,
+        household_id=household_id,
+        items=items,
+        subtotal_egp=subtotal.quantize(_QUANT),
+        delivery_fee_egp=delivery_fee,
+        estimated_total_egp=total,
+    )
+
+
+def _get_or_create_open_cart_id(
+    conn: Any,
+    household_id: UUID,
+    store_id: UUID,
+    user_id: UUID,
+) -> UUID:
+    existing = conn.execute(
+        """
+        SELECT id
+        FROM public.carts
+        WHERE household_id = %s AND store_id = %s AND user_id = %s AND status = 'open'
+        LIMIT 1
+        """,
+        (household_id, store_id, user_id),
+    ).fetchone()
+    if existing is not None:
+        return existing["id"]
+
+    created = conn.execute(
+        """
+        INSERT INTO public.carts (household_id, store_id, user_id, status)
+        VALUES (%s, %s, %s, 'open')
+        RETURNING id
+        """,
+        (household_id, store_id, user_id),
+    ).fetchone()
+    return created["id"]
+
+
+def upsert_cart_item(
+    conn: Any,
+    household_id: UUID,
+    store_id: UUID,
+    user_id: UUID,
+    payload: CartItemUpsert,
+) -> CartOut:
+    if payload.qty == 0:
+        return remove_cart_item(conn, household_id, store_id, user_id, payload.store_offer_id)
+
+    offer = conn.execute(
+        """
+        SELECT store_offer_id, price_egp, markdown_pct, sellable_qty, is_available
+        FROM public.v_public_store_offers
+        WHERE store_offer_id = %s AND store_id = %s
+        LIMIT 1
+        """,
+        (payload.store_offer_id, store_id),
+    ).fetchone()
+    if offer is None or not offer["is_available"]:
+        raise OfferOutOfStockError("This product is currently unavailable")
+    if payload.qty > int(offer["sellable_qty"]):
+        raise OfferOutOfStockError(
+            f"Only {offer['sellable_qty']} units are currently available in stock"
+        )
+
+    cart_id = _get_or_create_open_cart_id(conn, household_id, store_id, user_id)
+    sell_price = _compute_sell_price(
+        Decimal(str(offer["price_egp"])),
+        Decimal(str(offer["markdown_pct"])),
+    )
+
+    conn.execute(
+        """
+        INSERT INTO public.cart_items (cart_id, store_offer_id, qty, unit_price_preview_egp)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (cart_id, store_offer_id)
+        DO UPDATE SET
+            qty = EXCLUDED.qty,
+            unit_price_preview_egp = EXCLUDED.unit_price_preview_egp
+        """,
+        (cart_id, payload.store_offer_id, payload.qty, sell_price),
+    )
+    return get_open_cart(conn, household_id, store_id, user_id)
+
+
+def remove_cart_item(
+    conn: Any,
+    household_id: UUID,
+    store_id: UUID,
+    user_id: UUID,
+    store_offer_id: UUID,
+) -> CartOut:
+    cart_row = conn.execute(
+        """
+        SELECT id
+        FROM public.carts
+        WHERE household_id = %s AND store_id = %s AND user_id = %s AND status = 'open'
+        LIMIT 1
+        """,
+        (household_id, store_id, user_id),
+    ).fetchone()
+    if cart_row is not None:
+        conn.execute(
+            """
+            DELETE FROM public.cart_items
+            WHERE cart_id = %s AND store_offer_id = %s
+            """,
+            (cart_row["id"], store_offer_id),
+        )
+    return get_open_cart(conn, household_id, store_id, user_id)
+
+
+def checkout_open_cart(
+    conn: Any,
+    *,
+    actor_user_id: UUID,
+    household_id: UUID,
+    store_id: UUID,
+    payload: CheckoutCreate,
+) -> OrderOut:
+    """Atomically convert an open cart into a pending order with reserved stock.
+
+    Must execute inside `db.backend_write_transaction(user_id=actor_user_id)`.
+    """
+    cart = conn.execute(
+        """
+        SELECT id, household_id, store_id, user_id, status
+        FROM public.carts
+        WHERE household_id = %s AND store_id = %s AND user_id = %s AND status = 'open'
+        FOR UPDATE
+        """,
+        (household_id, store_id, actor_user_id),
+    ).fetchone()
+    if cart is None:
+        raise CartEmptyError("No open cart found for this store")
+
+    cart_id: UUID = cart["id"]
+    cart_rows = conn.execute(
+        """
+        SELECT
+            ci.store_offer_id,
+            ci.qty,
+            so.product_id,
+            so.price_egp,
+            so.cost_price_egp,
+            so.markdown_pct,
+            so.is_active
+        FROM public.cart_items ci
+        JOIN public.store_offers so ON so.id = ci.store_offer_id AND so.store_id = %s
+        WHERE ci.cart_id = %s
+        ORDER BY ci.store_offer_id ASC
+        """,
+        (store_id, cart_id),
+    ).fetchall()
+    if not cart_rows:
+        raise CartEmptyError("Your cart is empty")
+
+    address = conn.execute(
+        """
+        SELECT id, label, district, street, building, floor, apartment,
+               landmark, phone, lat, lng
+        FROM public.customer_addresses
+        WHERE id = %s AND household_id = %s
+        LIMIT 1
+        """,
+        (payload.address_id, household_id),
+    ).fetchone()
+    if address is None:
+        raise AddressNotFoundError(f"Address not found: {payload.address_id}")
+
+    delivery_fee = _get_store_delivery_fee(conn, store_id)
+
+    gross_sales = Decimal("0.00")
+    total_item_discount = Decimal("0.00")
+    prepared_items: list[dict[str, Any]] = []
+    for row in cart_rows:
+        if not row["is_active"]:
+            raise OfferOutOfStockError("One or more items in your cart are no longer active")
+        qty = int(row["qty"])
+        unit_price = Decimal(str(row["price_egp"])).quantize(_QUANT)
+        unit_cost = Decimal(str(row["cost_price_egp"])).quantize(_QUANT)
+        markdown_pct = Decimal(str(row["markdown_pct"])).quantize(_QUANT)
+        sell_price = _compute_sell_price(unit_price, markdown_pct)
+        line_gross = (unit_price * qty).quantize(_QUANT, rounding=ROUND_HALF_UP)
+        line_discount = ((unit_price - sell_price) * qty).quantize(_QUANT, rounding=ROUND_HALF_UP)
+        gross_sales += line_gross
+        total_item_discount += line_discount
+        prepared_items.append(
+            {
+                "store_offer_id": row["store_offer_id"],
+                "product_id": row["product_id"],
+                "qty": qty,
+                "unit_price_egp": unit_price,
+                "item_discount_egp": line_discount,
+                "unit_cost_egp": unit_cost,
+            }
+        )
+
+    payable_total = (gross_sales - total_item_discount + delivery_fee).quantize(
+        _QUANT, rounding=ROUND_HALF_UP
+    )
+    cairo_date = datetime.now(_CAIRO_TZ).strftime("%Y%m%d")
+    order_number = f"FW-{cairo_date}-{uuid4().hex[:6].upper()}"
+
+    snapshot: dict[str, Any] = {
+        "label": address["label"],
+        "district": address["district"],
+        "street": address["street"],
+        "building": address["building"],
+        "floor": address["floor"],
+        "apartment": address["apartment"],
+        "landmark": address["landmark"],
+        "phone": address["phone"],
+        "lat": str(address["lat"]),
+        "lng": str(address["lng"]),
+    }
+    if payload.payment_reference and payload.payment_reference.strip():
+        snapshot["payment_reference"] = payload.payment_reference.strip()
+
+    order_row = conn.execute(
+        """
+        INSERT INTO public.orders (
+            cart_id, order_number, store_id, household_id, customer_id,
+            address_snapshot_json, payment_method, gross_sales_egp,
+            order_discount_egp, customer_delivery_fee_egp, payable_total_egp
+        )
+        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, 0.00, %s, %s)
+        RETURNING
+            id, order_number, store_id, household_id, status, payment_method,
+            gross_sales_egp, order_discount_egp, customer_delivery_fee_egp,
+            payable_total_egp, created_at
+        """,
+        (
+            cart_id,
+            order_number,
+            store_id,
+            household_id,
+            actor_user_id,
+            json.dumps(snapshot),
+            payload.payment_method,
+            gross_sales.quantize(_QUANT),
+            delivery_fee,
+            payable_total,
+        ),
+    ).fetchone()
+    order_id: UUID = order_row["id"]
+
+    inserted_items: list[CustomerOrderItemOut] = []
+    for item in prepared_items:
+        oi_row = conn.execute(
+            """
+            INSERT INTO public.order_items (
+                order_id, store_offer_id, product_id, qty,
+                unit_price_egp, item_discount_egp, unit_cost_egp
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, product_id, qty, picked_qty, unit_price_egp, item_discount_egp
+            """,
+            (
+                order_id,
+                item["store_offer_id"],
+                item["product_id"],
+                item["qty"],
+                item["unit_price_egp"],
+                item["item_discount_egp"],
+                item["unit_cost_egp"],
+            ),
+        ).fetchone()
+        inserted_items.append(
+            CustomerOrderItemOut(
+                id=oi_row["id"],
+                product_id=oi_row["product_id"],
+                name_ar="",
+                name_en=None,
+                image_url=None,
+                qty=oi_row["qty"],
+                picked_qty=oi_row["picked_qty"],
+                unit_price_egp=Decimal(str(oi_row["unit_price_egp"])).quantize(_QUANT),
+                item_discount_egp=Decimal(str(oi_row["item_discount_egp"])).quantize(_QUANT),
+                substitution_status="none",
+            )
+        )
+
+    reservations = reserve_checkout_inventory(
+        conn,
+        actor_user_id=actor_user_id,
+        order_id=order_id,
+    )
+
+    conn.execute(
+        """
+        UPDATE public.carts
+        SET status = 'checked_out'
+        WHERE id = %s
+        """,
+        (cart_id,),
+    )
+
+    return OrderOut(
+        id=order_row["id"],
+        order_number=order_row["order_number"],
+        store_id=order_row["store_id"],
+        household_id=order_row["household_id"],
+        status=order_row["status"],
+        payment_method=order_row["payment_method"],
+        gross_sales_egp=Decimal(str(order_row["gross_sales_egp"])).quantize(_QUANT),
+        order_discount_egp=Decimal(str(order_row["order_discount_egp"])).quantize(_QUANT),
+        customer_delivery_fee_egp=Decimal(str(order_row["customer_delivery_fee_egp"])).quantize(_QUANT),
+        payable_total_egp=Decimal(str(order_row["payable_total_egp"])).quantize(_QUANT),
+        created_at=order_row["created_at"],
+        items=inserted_items,
+        reservations_count=len(reservations),
+    )
+
+
+def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
+    """List safe customer-visible orders (never selects `unit_cost_egp`)."""
+    order_rows = conn.execute(
+        """
+        SELECT
+            id, order_number, store_id, household_id, status, payment_method,
+            gross_sales_egp, order_discount_egp, customer_delivery_fee_egp,
+            payable_total_egp, created_at
+        FROM public.orders
+        WHERE household_id = %s
+        ORDER BY created_at DESC
+        LIMIT 25
+        """,
+        (household_id,),
+    ).fetchall()
+    if not order_rows:
+        return []
+
+    order_ids = [row["id"] for row in order_rows]
+    item_rows = conn.execute(
+        """
+        SELECT
+            oi.id,
+            oi.order_id,
+            oi.product_id,
+            p.name_ar,
+            p.name_en,
+            p.image_url,
+            oi.qty,
+            oi.picked_qty,
+            oi.unit_price_egp,
+            oi.item_discount_egp,
+            oi.substitution_status
+        FROM public.v_customer_order_items oi
+        JOIN public.products p ON p.id = oi.product_id
+        WHERE oi.order_id = ANY(%s)
+        ORDER BY oi.id ASC
+        """,
+        (order_ids,),
+    ).fetchall()
+
+    items_by_order: dict[UUID, list[CustomerOrderItemOut]] = {}
+    for row in item_rows:
+        oid: UUID = row["order_id"]
+        items_by_order.setdefault(oid, []).append(
+            CustomerOrderItemOut(
+                id=row["id"],
+                product_id=row["product_id"],
+                name_ar=row["name_ar"],
+                name_en=row["name_en"],
+                image_url=row["image_url"],
+                qty=int(row["qty"]),
+                picked_qty=int(row["picked_qty"]),
+                unit_price_egp=Decimal(str(row["unit_price_egp"])).quantize(_QUANT),
+                item_discount_egp=Decimal(str(row["item_discount_egp"])).quantize(_QUANT),
+                substitution_status=row["substitution_status"],
+            )
+        )
+
+    return [
+        OrderOut(
+            id=row["id"],
+            order_number=row["order_number"],
+            store_id=row["store_id"],
+            household_id=row["household_id"],
+            status=row["status"],
+            payment_method=row["payment_method"],
+            gross_sales_egp=Decimal(str(row["gross_sales_egp"])).quantize(_QUANT),
+            order_discount_egp=Decimal(str(row["order_discount_egp"])).quantize(_QUANT),
+            customer_delivery_fee_egp=Decimal(str(row["customer_delivery_fee_egp"])).quantize(_QUANT),
+            payable_total_egp=Decimal(str(row["payable_total_egp"])).quantize(_QUANT),
+            created_at=row["created_at"],
+            items=items_by_order.get(row["id"], []),
+            reservations_count=0,
+        )
+        for row in order_rows
+    ]
