@@ -32,12 +32,22 @@ import {
 } from "./ShoppingListPanel";
 import {
   isExplicitShoppingCommandForCopilot,
-  isSpeechSynthesisSupported,
   parseShoppingConversationTurn,
-  speakArabicText,
-  stopSpeakingArabic,
   useArabicVoiceInput,
 } from "./lib/voiceAndShoppingNlp";
+import {
+  ArchiveBoxIcon,
+  BarcodeScanIcon,
+  BookOpenIcon,
+  CameraIcon,
+  CloseIcon,
+  InlineVoiceMicButton,
+  SearchIcon,
+  ShieldCheckIcon,
+  ShoppingBagIcon,
+  SparklessChatIcon,
+  UserIcon,
+} from "./components/Icons";
 import { supabase } from "./lib/supabase";
 
 type Tab = "copilot" | "search" | "shopping" | "inventory" | "barcode" | "account";
@@ -76,16 +86,10 @@ const STORAGE_LABELS: Record<StorageLocation, string> = {
   pantry: "خزانة الطعام",
 };
 
-const STORAGE_ICONS: Record<StorageLocation, string> = {
-  fridge: "❄️",
-  freezer: "🧊",
-  pantry: "🏺",
-};
-
 const EXPIRY_LABELS: Record<DerivedExpiryStatus, string> = {
-  valid: "صلاحية مؤكدة وسارية",
+  valid: "صلاحية مؤكدة",
   expired: "منتهي الصلاحية",
-  unknown: "الصلاحية غير مؤكدة",
+  unknown: "غير مؤكد",
 };
 
 const UNIT_LABELS: Record<CanonicalUnit, string> = {
@@ -95,13 +99,13 @@ const UNIT_LABELS: Record<CanonicalUnit, string> = {
 };
 
 const RECIPE_CUISINES = [
-  { value: "egyptian", label: "مصري", icon: "🇪🇬" },
-  { value: "lebanese", label: "لبناني", icon: "🇱🇧" },
-  { value: "syrian", label: "سوري", icon: "🇸🇾" },
-  { value: "moroccan", label: "مغربي", icon: "🇲🇦" },
-  { value: "tunisian", label: "تونسي", icon: "🇹🇳" },
-  { value: "turkish", label: "تركي", icon: "🇹🇷" },
-  { value: "italian", label: "إيطالي", icon: "🇮🇹" },
+  { value: "egyptian", label: "مصري" },
+  { value: "lebanese", label: "لبناني" },
+  { value: "syrian", label: "سوري" },
+  { value: "moroccan", label: "مغربي" },
+  { value: "tunisian", label: "تونسي" },
+  { value: "turkish", label: "تركي" },
+  { value: "italian", label: "إيطالي" },
 ];
 
 const SAMPLE_EGYPTIAN_BARCODES = [
@@ -209,10 +213,10 @@ function AuthBox({ session }: { session: Session | null }) {
       <section className="fw-card mx-auto w-full max-w-2xl space-y-5 p-6 sm:p-8">
         <div className="space-y-1">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-            ✓ جلسة نشطة ومؤمّنة
+            حساب متصل
           </span>
           <h2 className="text-xl font-extrabold">حسابك المسجّل</h2>
-          <p className="text-sm text-muted">أنت متصل الآن بمطبخ أسرتك الذكي.</p>
+          <p className="text-sm text-muted">أنت متصل الآن بحساب أسرتك.</p>
         </div>
         <p className="rounded-2xl bg-surface-subtle px-4 py-3 font-mono text-sm font-semibold" dir="ltr">
           {session.user.email}
@@ -276,8 +280,8 @@ function AuthBox({ session }: { session: Session | null }) {
   return (
     <section className="fw-card mx-auto w-full max-w-xl space-y-6 p-6 sm:p-8">
       <div className="space-y-1.5">
-        <h2 className="text-2xl font-extrabold">أهلًا بك في FoodWise AI</h2>
-        <p className="text-sm text-muted">سجّل الدخول لحفظ مخزون أسرتك وتفعيل درع الحساسية الذكي.</p>
+        <h2 className="text-2xl font-extrabold">تسجيل الدخول</h2>
+        <p className="text-sm text-muted">لحفظ مخزون أسرتك وقيود الحساسية.</p>
       </div>
       {!supabase && <Banner tone="danger">إعداد تسجيل الدخول غير مكتمل حاليًا.</Banner>}
       <div className="grid grid-cols-2 gap-2 rounded-2xl bg-surface-subtle p-1.5">
@@ -367,14 +371,15 @@ function AuthBox({ session }: { session: Session | null }) {
 function AllergenSafetyPill({ hasVerifiedConstraints }: { hasVerifiedConstraints: boolean }) {
   if (hasVerifiedConstraints) {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-safe/30 bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-        🛡️ آمن لحساسيتك الموثقة
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-safe/25 bg-safe-soft px-2.5 py-0.5 text-xs font-bold text-safe">
+        <ShieldCheckIcon className="h-3.5 w-3.5" />
+        <span>آمن لحساسيتك</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand">
-      راجع المكونات عند وجود حساسية
+    <span className="inline-flex shrink-0 items-center rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-medium text-muted">
+      راجع المكونات
     </span>
   );
 }
@@ -382,7 +387,7 @@ function AllergenSafetyPill({ hasVerifiedConstraints }: { hasVerifiedConstraints
 function formatCuisineLabel(cuisine: string | null): string | null {
   if (!cuisine) return null;
   const found = RECIPE_CUISINES.find((item) => item.value === cuisine.toLowerCase());
-  return found ? `${found.icon} مطبخ ${found.label}` : cuisine;
+  return found ? found.label : cuisine;
 }
 
 function RecipeDetailModal({
@@ -452,9 +457,10 @@ function RecipeDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-10 shrink-0 rounded-xl border bg-surface-subtle/70 px-3.5 text-sm font-bold text-ink hover:bg-surface-subtle"
+            aria-label="إغلاق"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-surface-subtle/60 text-ink hover:bg-surface-subtle"
           >
-            إغلاق ✕
+            <CloseIcon className="h-4.5 w-4.5" />
           </button>
         </div>
 
@@ -470,17 +476,17 @@ function RecipeDetailModal({
         <div className="space-y-6 p-5 sm:p-8">
           <div className="flex flex-wrap items-center gap-2">
             <AllergenSafetyPill hasVerifiedConstraints={hasVerifiedConstraints} />
-            {cuisineLabel && <span className="rounded-full bg-surface-subtle px-3.5 py-1 text-xs font-semibold">{cuisineLabel}</span>}
-            <span className="rounded-full bg-surface-subtle px-3.5 py-1 text-xs font-semibold">🍽️ {recipe.servings} حصص</span>
+            {cuisineLabel && <span className="rounded-full bg-surface-subtle px-3 py-0.5 text-xs font-semibold">{cuisineLabel}</span>}
+            <span className="rounded-full bg-surface-subtle px-3 py-0.5 text-xs font-semibold">{recipe.servings} حصص</span>
             {recipe.prep_time_min !== null && (
-              <span className="rounded-full bg-surface-subtle px-3.5 py-1 text-xs font-semibold">⏱️ تحضير {recipe.prep_time_min} د</span>
+              <span className="rounded-full bg-surface-subtle px-3 py-0.5 text-xs font-semibold">تحضير {recipe.prep_time_min} د</span>
             )}
             {recipe.cook_time_min !== null && (
-              <span className="rounded-full bg-surface-subtle px-3.5 py-1 text-xs font-semibold">🔥 طهي {recipe.cook_time_min} د</span>
+              <span className="rounded-full bg-surface-subtle px-3 py-0.5 text-xs font-semibold">طهي {recipe.cook_time_min} د</span>
             )}
             {recipe.matched_pantry_slugs.length > 0 && (
-              <span className="rounded-full bg-safe-soft px-3.5 py-1 text-xs font-bold text-safe">
-                ✓ متوفر بمخزونك: {recipe.matched_pantry_slugs.length} مكوّن
+              <span className="rounded-full bg-safe-soft px-3 py-0.5 text-xs font-bold text-safe">
+                بمخزونك: {recipe.matched_pantry_slugs.length}
               </span>
             )}
           </div>
@@ -510,8 +516,8 @@ function RecipeDetailModal({
               </button>
             </div>
             {addedToast && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-safe/30 bg-safe-soft px-4 py-3 text-xs font-bold text-safe">
-                <span>✓ {addedToast}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-safe/25 bg-safe-soft px-4 py-3 text-xs font-bold text-safe">
+                <span>{addedToast}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -520,7 +526,7 @@ function RecipeDetailModal({
                   }}
                   className="underline"
                 >
-                  افتح مشترياتي ←
+                  افتح مشترياتي
                 </button>
               </div>
             )}
@@ -543,11 +549,11 @@ function RecipeDetailModal({
                     <div className="flex items-center gap-1.5">
                       {isNearExpiry ? (
                         <span className="rounded-full bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-                          ⚡ متوفر وقريب الانتهاء
+                          قريب الانتهاء بمخزونك
                         </span>
                       ) : isInPantry ? (
                         <span className="rounded-full bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-                          ✓ متوفر بمخزونك
+                          متوفر بمخزونك
                         </span>
                       ) : line.is_optional ? (
                         <span className="rounded-full bg-white px-3 py-1 text-xs text-muted">اختياري</span>
@@ -600,7 +606,7 @@ function RecipeDetailModal({
               rel="noreferrer"
               className="flex min-h-12 flex-1 items-center justify-center rounded-xl bg-danger px-5 text-sm font-bold text-white shadow-sm hover:opacity-95"
             >
-              ▶ فيديو التحضير على يوتيوب
+              فيديو التحضير على يوتيوب
             </a>
             <a
               href={recipe.citation.source_url}
@@ -608,7 +614,7 @@ function RecipeDetailModal({
               rel="noreferrer"
               className="flex min-h-12 flex-1 items-center justify-center rounded-xl border border-brand px-5 text-sm font-bold text-brand hover:bg-brand-soft"
             >
-              المصدر الموثق للوصفة ↗
+              المصدر الموثق للوصفة
             </a>
           </div>
         </div>
@@ -617,25 +623,21 @@ function RecipeDetailModal({
   );
 }
 
-const COPILOT_STARTER_CARDS = [
+const COPILOT_STARTER_PROMPTS = [
   {
-    icon: "🍲",
-    title: "اطبخ بالموجود عندي",
+    label: "اطبخ بالموجود عندي",
     prompt: "اقترح أكلة سريعة بالمكونات الموجودة في مخزوني",
   },
   {
-    icon: "⚡",
-    title: "أنقذ قريب الانتهاء",
+    label: "استهلك قريب الانتهاء",
     prompt: "وصفة تستهلك المكونات قريبة الانتهاء أولًا",
   },
   {
-    icon: "🥘",
-    title: "غداء مصري اقتصادي",
+    label: "غداء اقتصادي",
     prompt: "غداء مصري اقتصادي ومغذي للأسرة",
   },
   {
-    icon: "🥗",
-    title: "عشاء خفيف عالي البروتين",
+    label: "عشاء عالي البروتين",
     prompt: "عشاء خفيف غني بالبروتين وسهل التحضير",
   },
 ];
@@ -673,8 +675,6 @@ function CopilotPanel({
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState<CopilotConversationTurn[]>([]);
   const [busy, setBusy] = useState(false);
-  const [autoSpeak, setAutoSpeak] = useState(false);
-  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [detailBusySlug, setDetailBusySlug] = useState<string | null>(null);
   const [selectedRecipe, setSelectedRecipe] = useState<RecipeHit | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -685,21 +685,9 @@ function CopilotPanel({
   const [prepState, setPrepState] = useState<PreparationState>("raw");
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
-  const speakTurn = (turnId: string, text: string) => {
-    if (speakingTurnId === turnId) {
-      stopSpeakingArabic();
-      setSpeakingTurnId(null);
-      return;
-    }
-    setSpeakingTurnId(turnId);
-    const ok = speakArabicText(text, () => setSpeakingTurnId((cur) => (cur === turnId ? null : cur)));
-    if (!ok) setSpeakingTurnId(null);
-  };
-
   const runPrompt = async (
     promptText: string,
     compare?: { slugs: string[]; metric: ComparisonMetric; state: PreparationState },
-    triggeredByVoice = false,
   ) => {
     const cleaned = promptText.trim();
     if (!cleaned) return;
@@ -715,10 +703,9 @@ function CopilotPanel({
         const summary = parsed.items
           .map((item) => `${item.name_ar} (${item.quantity ?? "1"} ${item.unit_label ?? "عبوة"})`)
           .join("، ");
-        const reply = `تم فورًا! أضفت إلى قائمة مشترياتك: ${summary}.`;
+        const reply = `تمت إضافة الأصناف إلى قائمة مشترياتك: ${summary}.`;
         setTurns((prev) => [...prev, { id: turnId, userPrompt: cleaned, localShoppingReply: reply }]);
         setQ("");
-        if (triggeredByVoice || autoSpeak) speakTurn(turnId, reply);
         window.setTimeout(() => threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 80);
         return;
       }
@@ -740,7 +727,6 @@ function CopilotPanel({
       );
       setTurns((prev) => [...prev, { id: turnId, userPrompt: cleaned, answer }]);
       setQ("");
-      if (triggeredByVoice || autoSpeak) speakTurn(turnId, answer.answer_ar);
       window.setTimeout(() => threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 80);
     } catch (x) {
       setErr(x instanceof ApiError && x.status === 429 ? "طلبات كثيرة، حاول بعد قليل" : (x as Error).message);
@@ -751,12 +737,12 @@ function CopilotPanel({
 
   const voice = useArabicVoiceInput((transcript) => {
     setQ(transcript);
-    void runPrompt(transcript, undefined, true);
+    void runPrompt(transcript);
   }, token);
 
   const ask = async (e: FormEvent) => {
     e.preventDefault();
-    await runPrompt(q, undefined, false);
+    await runPrompt(q);
   };
 
   const loadComparisonCatalog = () => {
@@ -805,98 +791,66 @@ function CopilotPanel({
 
   return (
     <div className="fw-enter mx-auto w-full max-w-4xl space-y-6">
-      <section className="fw-card space-y-6 p-6 sm:p-8">
+      <section className="fw-card space-y-5 p-5 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3.5 py-1 text-xs font-bold text-brand">
-              🎙️ محادثة صوتية ونصية مع مطبخك
-            </span>
-            <h2 className="text-2xl font-extrabold sm:text-3xl">
-              {arabicTimeGreeting()}{firstName ? ` يا ${firstName}` : ""} — اتكلم معي أو اسألني!
+          <div className="space-y-1">
+            <h2 className="text-2xl font-extrabold text-ink">
+              {arabicTimeGreeting()}{firstName ? ` ${firstName}` : ""}
             </h2>
-            <p className="max-w-2xl text-sm leading-relaxed text-muted">
-              اضغط «🎤 تحدث» واسأل بصوتك عن أي وصفة أو مقارنة غذائية، أو قل «ضف ٢ كيلو طماطم ولتر لبن لقائمة المشتريات» وسأنفذها فورًا.
+            <p className="text-sm text-muted">
+              ابحث عن وصفة، قارن القيم الغذائية، أو أضف لمشترياتك.
             </p>
           </div>
           {turns.length > 0 && (
             <button
               type="button"
-              onClick={() => {
-                stopSpeakingArabic();
-                setSpeakingTurnId(null);
-                setTurns([]);
-              }}
-              className="rounded-xl border px-3.5 py-2 text-xs font-bold text-muted hover:text-danger"
+              onClick={() => setTurns([])}
+              className="rounded-xl border px-3 py-1.5 text-xs font-bold text-muted hover:text-danger"
             >
               مسح المحادثة
             </button>
           )}
         </div>
 
-        <form onSubmit={ask} className="flex flex-col gap-3 sm:flex-row">
-          <button
-            type="button"
-            disabled={busy || voice.transcribing}
-            onClick={voice.toggleListening}
-            aria-pressed={voice.listening}
-            className={`flex min-h-13 shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-extrabold shadow-xs disabled:opacity-50 ${
-              voice.listening
-                ? "animate-pulse bg-danger text-white"
-                : "border-2 border-brand bg-brand-soft/60 text-brand hover:bg-brand hover:text-white"
-            }`}
-          >
-            <span className="text-lg">{voice.transcribing ? "⏳" : voice.listening ? "🔴" : "🎤"}</span>
-            <span>
-              {voice.transcribing ? "جاري التحويل…" : voice.listening ? "اضغط للإرسال" : "تحدث"}
-            </span>
-          </button>
+        {/* Unified prompt bar with inline mic icon */}
+        <form
+          onSubmit={ask}
+          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
+        >
           <input
-            className="min-h-13 min-w-0 flex-1 rounded-2xl border bg-canvas/60 px-4 text-base placeholder:text-muted/80 focus:bg-white"
-            placeholder="اسأل عن وصفة، أو قل: ضف لبن وطماطم لقائمة المشتريات…"
+            className="fw-bare-input min-h-11 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
+            placeholder="اسأل عن أكلة، أو أضف لمشترياتك..."
             value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : q}
             readOnly={voice.listening || voice.transcribing}
             onChange={(e) => setQ(e.target.value)}
           />
+          <InlineVoiceMicButton
+            listening={voice.listening}
+            transcribing={voice.transcribing}
+            disabled={busy}
+            onClick={voice.toggleListening}
+          />
           <button
             type="submit"
             disabled={busy || voice.listening || voice.transcribing || !q.trim()}
-            className="min-h-13 w-full rounded-2xl bg-brand px-7 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50 sm:w-auto"
+            className="min-h-11 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
           >
-            {busy ? "جاري التفكير…" : "إرسال"}
+            {busy ? "جاري البحث..." : "إرسال"}
           </button>
         </form>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-muted">يدعم التحدث بالعربية المصرية (`ar-EG`) والاستماع الصوتي للردود.</span>
-          {isSpeechSynthesisSupported() && (
-            <label className="flex cursor-pointer items-center gap-1.5 font-bold text-muted">
-              <input
-                type="checkbox"
-                checked={autoSpeak}
-                onChange={(e) => setAutoSpeak(e.target.checked)}
-                className="accent-brand"
-              />
-              <span>🔊 نطق الردود تلقائيًا</span>
-            </label>
-          )}
-        </div>
-
         {voice.voiceError && <Banner tone="danger">{voice.voiceError}</Banner>}
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {COPILOT_STARTER_CARDS.map((card) => (
+        <div className="flex flex-wrap gap-2">
+          {COPILOT_STARTER_PROMPTS.map((item) => (
             <button
-              key={card.title}
+              key={item.label}
               type="button"
               disabled={busy}
-              onClick={() => void runPrompt(card.prompt)}
-              className="flex items-center gap-3 rounded-2xl border bg-canvas/65 px-4 py-3.5 text-right hover:border-brand hover:bg-brand-soft/55 disabled:opacity-50"
+              onClick={() => void runPrompt(item.prompt)}
+              className="rounded-full border bg-white px-4 py-2 text-xs font-semibold text-ink hover:border-brand hover:text-brand disabled:opacity-50"
             >
-              <span className="text-2xl">{card.icon}</span>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-ink">{card.title}</div>
-                <div className="truncate text-xs text-muted">{card.prompt}</div>
-              </div>
+              {item.label}
             </button>
           ))}
         </div>
@@ -905,10 +859,10 @@ function CopilotPanel({
           onToggle={(e) => {
             if ((e.currentTarget as HTMLDetailsElement).open) loadComparisonCatalog();
           }}
-          className="rounded-2xl border bg-surface-subtle/55 px-4 py-3.5"
+          className="rounded-2xl border bg-canvas/50 px-4 py-3"
         >
-          <summary className="cursor-pointer text-sm font-bold text-brand">
-            ⚖️ مقارنة القيمة الغذائية الموثقة لكل 100 جم (أرقام USDA الدقيقة بدون تخمين)
+          <summary className="cursor-pointer text-xs font-bold text-muted hover:text-ink">
+            مقارنة القيم الغذائية لكل 100 جم
           </summary>
           <form onSubmit={runComparison} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
             <select aria-label="المكون الأول" className="min-h-11 rounded-xl border bg-white px-3 text-sm" value={slugA} onChange={(e) => setSlugA(e.target.value)}>
@@ -937,55 +891,36 @@ function CopilotPanel({
 
       {turns.map((turn) => {
         const ans = turn.answer;
-        const replySpeechText = turn.localShoppingReply ?? ans?.answer_ar ?? "";
-        const isSpeakingThis = speakingTurnId === turn.id;
         return (
           <div key={turn.id} className="fw-enter space-y-4">
-            {/* User Bubble */}
             <div className="flex justify-start">
-              <div className="max-w-[85%] rounded-3xl rounded-tr-md bg-ink px-5 py-3.5 text-sm font-bold text-white shadow-xs sm:text-base">
-                🗣️ {turn.userPrompt}
+              <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-ink px-4 py-3 text-sm font-semibold text-white sm:text-base">
+                {turn.userPrompt}
               </div>
             </div>
 
-            {/* Instant Shopping Command Reply */}
             {turn.localShoppingReply && (
-              <div className="fw-card flex flex-wrap items-center justify-between gap-3 border-safe/35 bg-safe-soft/75 p-5">
-                <p className="text-sm font-bold text-safe sm:text-base">🛒 {turn.localShoppingReply}</p>
+              <div className="fw-card flex flex-wrap items-center justify-between gap-3 border-safe/30 bg-safe-soft/75 p-4 sm:p-5">
+                <p className="text-sm font-bold text-safe">{turn.localShoppingReply}</p>
                 <button
                   type="button"
                   onClick={onOpenShoppingList}
-                  className="min-h-10 rounded-xl bg-safe px-4 text-xs font-bold text-white"
+                  className="min-h-9 rounded-xl bg-safe px-4 text-xs font-bold text-white"
                 >
-                  افتح قائمة مشترياتي ←
+                  افتح مشترياتي
                 </button>
               </div>
             )}
 
-            {/* Copilot Answer Bubble & Cards */}
             {ans && (
               <div className="space-y-4">
-                <div className="fw-card space-y-3 p-6">
-                  <div className="flex items-center justify-between gap-2 border-b pb-2.5">
-                    <span className="text-xs font-extrabold text-brand">✨ رد المساعد الذكي</span>
-                    {isSpeechSynthesisSupported() && replySpeechText && (
-                      <button
-                        type="button"
-                        onClick={() => speakTurn(turn.id, replySpeechText)}
-                        className={`rounded-full border px-3 py-1 text-xs font-bold ${
-                          isSpeakingThis ? "border-brand bg-brand-soft text-brand" : "text-muted hover:text-ink"
-                        }`}
-                      >
-                        {isSpeakingThis ? "⏹ إيقاف الصوت" : "🔊 استمع للرد"}
-                      </button>
-                    )}
-                  </div>
-                  <div className="text-base leading-8 whitespace-pre-line">{ans.answer_ar}</div>
+                <div className="fw-card p-5 sm:p-6">
+                  <div className="text-sm leading-8 whitespace-pre-line sm:text-base">{ans.answer_ar}</div>
                 </div>
 
                 {ans.comparison && (
-                  <section className="fw-card space-y-4 border-brand/30 p-6">
-                    <h3 className="text-base font-extrabold text-brand">⚖️ نتيجة المقارنة الحتمية لكل 100 جم</h3>
+                  <section className="fw-card space-y-4 border-brand/25 p-5 sm:p-6">
+                    <h3 className="text-base font-extrabold text-ink">مقارنة لكل 100 جم</h3>
                     <p className="text-sm text-muted">{ans.comparison.summary_ar}</p>
                     {ans.comparison.state_mismatch_warning_ar && (
                       <Banner tone="warn">{ans.comparison.state_mismatch_warning_ar}</Banner>
@@ -995,10 +930,10 @@ function CopilotPanel({
                         {ans.comparison.ranked_items.map((item, idx) => (
                           <div
                             key={`${item.item_id}-${item.state}`}
-                            className={`rounded-2xl border p-4 text-sm ${idx === 0 ? "border-safe/40 bg-safe-soft/70" : "bg-canvas"}`}
+                            className={`rounded-2xl border p-4 text-sm ${idx === 0 ? "border-safe/35 bg-safe-soft/65" : "bg-canvas"}`}
                           >
                             <div className="flex items-center justify-between font-extrabold">
-                              <span>{idx === 0 ? "🏆 الأفضل: " : ""}{item.name_ar}</span>
+                              <span>{item.name_ar}</span>
                               <span className="rounded-full bg-white px-2.5 py-0.5 text-xs text-muted">
                                 {item.state === "cooked" ? "مطبوخ" : "خام"}
                               </span>
@@ -1018,7 +953,10 @@ function CopilotPanel({
 
                 {ans.safety_notices_ar.length > 0 && (
                   <Banner tone="danger">
-                    <div className="mb-1 font-bold">🛡️ درع الحساسية</div>
+                    <div className="mb-1 flex items-center gap-1.5 font-bold">
+                      <ShieldCheckIcon className="h-4 w-4" />
+                      <span>تنبيه حساسية</span>
+                    </div>
                     <ul className="list-disc space-y-1 pr-5">{ans.safety_notices_ar.map((n) => <li key={n}>{n}</li>)}</ul>
                   </Banner>
                 )}
@@ -1039,26 +977,25 @@ function CopilotPanel({
                           type="button"
                           disabled={detailBusySlug === r.slug}
                           onClick={() => void openRecommendationDetail(r.slug, r.title_en, r.title_ar)}
-                          className="min-h-10 rounded-xl bg-brand px-4 text-xs font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+                          className="min-h-10 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover disabled:opacity-50"
                         >
-                          {detailBusySlug === r.slug ? "جاري الفتح…" : "عرض المكونات والخطوات ←"}
+                          {detailBusySlug === r.slug ? "جاري الفتح..." : "عرض المكونات والخطوات"}
                         </button>
                         <a
-                          className="inline-flex min-h-10 items-center rounded-xl bg-danger-soft px-3.5 text-xs font-bold text-danger hover:bg-danger hover:text-white"
+                          className="inline-flex min-h-10 items-center rounded-xl border bg-surface px-3.5 text-xs font-bold text-ink hover:bg-surface-subtle"
                           href={`https://www.youtube.com/results?search_query=${encodeURIComponent(r.title_ar + " " + r.title_en)}`}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          ▶ فيديو التحضير
+                          فيديو التحضير
                         </a>
                         <a className="text-xs font-semibold text-brand hover:underline" href={r.source_url} target="_blank" rel="noreferrer">
-                          المصدر ↗
+                          المصدر
                         </a>
                       </div>
                     </article>
                   ))}
                 </div>
-                <p className="px-1 text-xs text-muted">الوضع: {ans.generation_mode}{ans.model_used ? ` · ${ans.model_used}` : ""}</p>
               </div>
             )}
           </div>
@@ -1148,36 +1085,51 @@ function SearchPanel({
     e.preventDefault();
     await loadRecipes(q.trim());
   };
+  const recipeVoice = useArabicVoiceInput((transcript) => {
+    setQ(transcript);
+    void loadRecipes(transcript.trim());
+  }, token);
   const recipes = res?.recipes ?? [];
   const pageCount = Math.ceil(recipes.length / pageSize);
   const visibleRecipes = recipes.slice((page - 1) * pageSize, page * pageSize);
   return (
     <div className="fw-enter mx-auto w-full max-w-6xl space-y-6">
-      <section className="fw-card space-y-5 p-6 sm:p-8">
-        <div className="space-y-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3.5 py-1 text-xs font-bold text-brand">
-            🍲 مكتبة الوصفات الموثقة
-          </span>
-          <h2 className="text-2xl font-extrabold">اكتشف وصفات تناسب مطبخك</h2>
-          <p className="text-sm leading-relaxed text-muted">
-            ابحث باسم الأكلة أو بأي مكوّن متوفر لديك، وصفِّ حسب المطبخ بضغطة واحدة مع فحص تلقائي لحساسية الأسرة.
-          </p>
+      <section className="fw-card space-y-5 p-5 sm:p-7">
+        <div className="space-y-1">
+          <h2 className="text-2xl font-extrabold text-ink">الوصفات</h2>
+          <p className="text-sm text-muted">ابحث باسم الأكلة أو بأي مكوّن متوفر لديك.</p>
         </div>
 
-        <form onSubmit={go} className="flex flex-col gap-3 sm:flex-row">
+        {/* Unified recipe search bar with inline mic icon */}
+        <form
+          onSubmit={go}
+          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
+        >
+          <span className="flex h-10 w-9 shrink-0 items-center justify-center text-muted" aria-hidden="true">
+            <SearchIcon className="h-4.5 w-4.5" />
+          </span>
           <input
-            className="min-h-12 min-w-0 flex-1 rounded-2xl border bg-canvas/60 px-4 text-base focus:bg-white"
-            placeholder="ابحث عن وصفة أو مكوّن (مثال: كشري، ملوخية، فول، دجاج)…"
-            value={q}
+            className="fw-bare-input min-h-10 min-w-0 flex-1 px-1 text-sm text-ink placeholder:text-muted/80 sm:text-base"
+            placeholder="ابحث عن وصفة (كشري، ملوخية، فول)..."
+            value={(recipeVoice.listening || recipeVoice.transcribing) && recipeVoice.interimText ? recipeVoice.interimText : q}
+            readOnly={recipeVoice.listening || recipeVoice.transcribing}
             onChange={(e) => setQ(e.target.value)}
           />
-          <button
+          <InlineVoiceMicButton
+            listening={recipeVoice.listening}
+            transcribing={recipeVoice.transcribing}
             disabled={busy}
-            className="min-h-12 rounded-2xl bg-brand px-7 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+            onClick={recipeVoice.toggleListening}
+          />
+          <button
+            disabled={busy || recipeVoice.listening || recipeVoice.transcribing}
+            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
           >
-            {busy ? "جاري التحميل…" : "بحث"}
+            {busy ? "جاري البحث..." : "بحث"}
           </button>
         </form>
+
+        {recipeVoice.voiceError && <Banner tone="danger">{recipeVoice.voiceError}</Banner>}
 
         <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap">
           <button
@@ -1187,11 +1139,11 @@ function SearchPanel({
               setCuisine("");
               void loadRecipes(q.trim(), "");
             }}
-            className={`rounded-full border px-4 py-2 text-xs font-bold ${
-              cuisine === "" ? "border-brand bg-brand text-white shadow-xs" : "bg-white text-ink hover:border-brand"
+            className={`rounded-full border px-4 py-1.5 text-xs font-bold ${
+              cuisine === "" ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
             }`}
           >
-            🌍 كل المطابخ
+            الكل
           </button>
           {RECIPE_CUISINES.map((option) => {
             const active = cuisine === option.value;
@@ -1204,11 +1156,11 @@ function SearchPanel({
                   setCuisine(option.value);
                   void loadRecipes(q.trim(), option.value);
                 }}
-                className={`rounded-full border px-4 py-2 text-xs font-bold ${
-                  active ? "border-brand bg-brand text-white shadow-xs" : "bg-white text-ink hover:border-brand"
+                className={`rounded-full border px-4 py-1.5 text-xs font-bold ${
+                  active ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                 }`}
               >
-                {option.icon} {option.label}
+                {option.label}
               </button>
             );
           })}
@@ -1266,7 +1218,9 @@ function SearchPanel({
                         decoding="async"
                       />
                     ) : (
-                      <div className="flex h-full items-center justify-center text-4xl">🍲</div>
+                      <div className="flex h-full items-center justify-center text-muted">
+                        <BookOpenIcon className="h-8 w-8 opacity-40" />
+                      </div>
                     )}
                     {cuisineLabel && (
                       <span className="absolute top-3 right-3 rounded-full bg-white/92 px-3 py-1 text-xs font-bold text-ink shadow-xs backdrop-blur-xs">
@@ -1508,16 +1462,11 @@ function BarcodePanel({
 
   return (
     <div className="fw-enter mx-auto w-full max-w-3xl space-y-6">
-      <section className="fw-card space-y-5 p-6 sm:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3.5 py-1 text-xs font-bold text-brand">
-              📷 كاشف المنتجات والباركود
-            </span>
-            <h2 className="text-2xl font-extrabold">افحص أي عبوة قبل الشراء أو التخزين</h2>
-            <p className="text-sm leading-relaxed text-muted">
-              امسح الباركود بالكاميرا أو أدخل رقمه لعرض المكونات وتصريحات الحساسية والصور الموثقة، ثم أضفه لمخزونك أو لمشترياتك.
-            </p>
+      <section className="fw-card space-y-5 p-5 sm:p-7">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-2xl font-extrabold text-ink">الباركود</h2>
+            <p className="text-sm text-muted">امسح العبوة أو أدخل رقمها لعرض المكونات وتصريحات الحساسية.</p>
           </div>
           <button
             type="button"
@@ -1526,9 +1475,10 @@ function BarcodePanel({
               setCameraReady(false);
               setCameraOpen((open) => !open);
             }}
-            className="min-h-12 rounded-2xl border-2 border-brand bg-brand-soft/60 px-5 text-sm font-bold text-brand hover:bg-brand hover:text-white"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-brand bg-brand-soft/60 px-4 text-sm font-bold text-brand hover:bg-brand hover:text-white"
           >
-            {cameraOpen ? "⏹ إيقاف الكاميرا" : "📷 مسح بالكاميرا"}
+            <CameraIcon className="h-4.5 w-4.5" />
+            <span>{cameraOpen ? "إيقاف الكاميرا" : "مسح بالكاميرا"}</span>
           </button>
         </div>
 
@@ -1536,21 +1486,21 @@ function BarcodePanel({
           <input
             inputMode="numeric"
             dir="ltr"
-            className="min-h-12 flex-1 rounded-2xl border bg-canvas/60 px-4 font-mono text-base focus:bg-white"
+            className="min-h-12 flex-1 rounded-2xl border bg-canvas/50 px-4 font-mono text-base focus:bg-white"
             placeholder="6221007032700"
             value={ean}
             onChange={(e) => setEan(e.target.value)}
           />
           <button
             disabled={lookupBusy || !ean.trim()}
-            className="min-h-12 rounded-2xl bg-brand px-7 text-base font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+            className="min-h-12 rounded-2xl bg-brand px-7 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
           >
-            {lookupBusy ? "جاري الفحص…" : "فحص الباركود"}
+            {lookupBusy ? "جاري الفحص..." : "فحص"}
           </button>
         </form>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-bold text-muted">جرّب باركود مصري من كتالوجنا:</span>
+          <span className="font-semibold text-muted">أمثلة:</span>
           {SAMPLE_EGYPTIAN_BARCODES.map((sample) => (
             <button
               key={sample.code}
@@ -1713,14 +1663,14 @@ function BarcodePanel({
               }}
               className="min-h-12 rounded-xl border-2 border-brand px-5 text-sm font-bold text-brand hover:bg-brand-soft"
             >
-              🛒 أضف لقائمة مشترياتي
+              أضف لقائمة مشترياتي
             </button>
           </div>
 
           {token && product.id && (
             <details className="rounded-2xl border bg-surface-subtle/60 p-4">
               <summary className="cursor-pointer text-xs font-bold text-brand">
-                💰 سجّل سعر هذه العبوة في متجرك المحلي (ج.م)
+                تسجيل سعر العبوة محليًا (ج.م)
               </summary>
               <form
                 onSubmit={async (event) => {
@@ -2092,15 +2042,17 @@ function InventoryPanel({
   if (!token || !householdId) {
     return (
       <div className="fw-card fw-enter mx-auto max-w-2xl space-y-4 p-8 text-center">
-        <div className="text-4xl">🏺</div>
-        <h2 className="text-2xl font-extrabold">مخزونك المنزلي الذكي</h2>
-        <p className="mx-auto max-w-md text-sm leading-relaxed text-muted">
-          سجّل الدخول وأنشئ أسرتك لمتابعة ما في ثلاجتك وخزانة مطبخك، وتنبيهك قبل انتهاء الصلاحية، واقتراح وصفات بما لديك فعلًا.
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
+          <ArchiveBoxIcon className="h-6 w-6" />
+        </div>
+        <h2 className="text-xl font-extrabold">مخزونك المنزلي</h2>
+        <p className="mx-auto max-w-md text-sm text-muted">
+          سجّل الدخول وأنشئ أسرتك لمتابعة ما في ثلاجتك وخزانة مطبخك وتنبيهات الصلاحية.
         </p>
         <button
           type="button"
           onClick={onOpenAccountSetup}
-          className="min-h-12 rounded-xl bg-brand px-6 text-sm font-bold text-white shadow-sm hover:bg-brand-hover"
+          className="min-h-11 rounded-xl bg-brand px-6 text-sm font-bold text-white hover:bg-brand-hover"
         >
           تسجيل الدخول وإعداد الأسرة
         </button>
@@ -2119,12 +2071,12 @@ function InventoryPanel({
   return (
     <div className="fw-enter mx-auto w-full max-w-5xl space-y-6">
       {nearExpiryBatches.length > 0 && (
-        <section className="space-y-3 rounded-3xl border border-brand/35 bg-brand-soft p-5 sm:p-6">
+        <section className="space-y-3 rounded-2xl border border-brand/30 bg-brand-soft p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold text-brand">⚡ أنقذ قبل انتهاء الصلاحية ({nearExpiryBatches.length})</h2>
-            <span className="text-xs font-medium text-muted">اضغط لاقتراح وصفات تستهلكها اليوم</span>
+            <h2 className="text-sm font-extrabold text-brand">قريب الانتهاء ({nearExpiryBatches.length})</h2>
+            <span className="text-xs text-muted">اضغط لاقتراح وصفات</span>
           </div>
-          <div className="flex flex-wrap gap-2.5">
+          <div className="flex flex-wrap gap-2">
             {nearExpiryBatches.map((batch) => {
               const label = batch.ingredient_name_ar ?? ingredientNames[batch.ingredient_id] ?? "مكوّن";
               return (
@@ -2132,9 +2084,9 @@ function InventoryPanel({
                   key={batch.id}
                   type="button"
                   onClick={() => onCookWithIngredient(label)}
-                  className="rounded-2xl border bg-white px-4 py-2.5 text-xs font-bold text-ink shadow-xs hover:border-brand hover:text-brand"
+                  className="rounded-xl border bg-white px-3.5 py-2 text-xs font-bold text-ink hover:border-brand hover:text-brand"
                 >
-                  🍲 اطبخ بـ «{label}» ({batch.days_until_expiry === 0 ? "ينتهي اليوم" : `باقي ${batch.days_until_expiry} يوم`}) ←
+                  {label} ({batch.days_until_expiry === 0 ? "ينتهي اليوم" : `باقي ${batch.days_until_expiry} يوم`})
                 </button>
               );
             })}
@@ -2142,13 +2094,10 @@ function InventoryPanel({
         </section>
       )}
 
-      <section className="fw-card space-y-5 p-6 sm:p-8">
-        <div className="space-y-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3.5 py-1 text-xs font-bold text-brand">
-            🏺 إدارة الثلاجة والخزانة
-          </span>
-          <h2 className="text-2xl font-extrabold">إضافة مادة إلى المخزون</h2>
-          <p className="text-sm text-muted">اختر مكونًا من الشرائح السريعة أو ابحث عنه، ثم حدد الكمية ومكان التخزين.</p>
+      <section className="fw-card space-y-5 p-5 sm:p-7">
+        <div className="space-y-1">
+          <h2 className="text-2xl font-extrabold text-ink">مخزوني</h2>
+          <p className="text-sm text-muted">اختر مكوّنًا وحدد الكمية ومكان التخزين.</p>
         </div>
 
         {linkedScan?.product && (
@@ -2261,7 +2210,7 @@ function InventoryPanel({
                 >
                   {Object.entries(STORAGE_LABELS).map(([location, label]) => (
                     <option key={location} value={location}>
-                      {STORAGE_ICONS[location as StorageLocation]} {label}
+                      {label}
                     </option>
                   ))}
                 </select>
@@ -2359,7 +2308,7 @@ function InventoryPanel({
                     storageFilter === loc ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                   }`}
                 >
-                  {STORAGE_ICONS[loc]} {STORAGE_LABELS[loc]} ({count})
+                  {STORAGE_LABELS[loc]} ({count})
                 </button>
               );
             })}
@@ -2382,8 +2331,7 @@ function InventoryPanel({
         )}
         {loadState === "error" && <Banner tone="danger">تعذر تحميل المخزون. حاول مرة أخرى.</Banner>}
         {loadState === "ready" && filteredActiveBatches.length === 0 && (
-          <div className="fw-card space-y-2 p-8 text-center text-sm text-muted">
-            <div className="text-3xl">🥗</div>
+          <div className="fw-card p-8 text-center text-sm text-muted">
             <p>لا توجد مواد نشطة في هذا القسم حاليًا.</p>
           </div>
         )}
@@ -2397,8 +2345,8 @@ function InventoryPanel({
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <span className="text-xs font-bold text-muted">
-                        {STORAGE_ICONS[batch.storage_location]} {STORAGE_LABELS[batch.storage_location]}
+                      <span className="text-xs font-semibold text-muted">
+                        {STORAGE_LABELS[batch.storage_location]}
                       </span>
                       <h3 className="text-lg font-extrabold text-ink">{itemName}</h3>
                       <p className="mt-0.5 text-sm font-bold text-brand">
@@ -2435,7 +2383,7 @@ function InventoryPanel({
                   <div className="flex flex-wrap gap-2 pt-1">
                     {batch.is_opened ? (
                       <span className="rounded-xl bg-surface-subtle px-3 py-1.5 text-xs font-semibold text-muted">
-                        📦 عبوة مفتوحة
+                        عبوة مفتوحة
                       </span>
                     ) : (
                       <button
@@ -2444,7 +2392,7 @@ function InventoryPanel({
                         onClick={() => markOpened(batch)}
                         className="rounded-xl border px-3 py-1.5 text-xs font-bold text-ink hover:bg-surface-subtle disabled:opacity-50"
                       >
-                        {busy === `open-${batch.id}` ? "جاري التحديث…" : "تسجيل فتح العبوة"}
+                        {busy === `open-${batch.id}` ? "جاري التحديث..." : "تسجيل فتح العبوة"}
                       </button>
                     )}
                     <button
@@ -2452,7 +2400,7 @@ function InventoryPanel({
                       onClick={() => onCookWithIngredient(itemName)}
                       className="rounded-xl border border-brand/30 bg-brand-soft px-3 py-1.5 text-xs font-bold text-brand hover:bg-brand hover:text-white"
                     >
-                      🍲 وصفات بهذا المكوّن
+                      وصفات بهذا المكوّن
                     </button>
                     <button
                       type="button"
@@ -2466,18 +2414,18 @@ function InventoryPanel({
                             source: "pantry",
                           },
                         ]);
-                        setNotice(`✓ أُضيف «${itemName}» إلى قائمة مشترياتك.`);
+                        setNotice(`أُضيف «${itemName}» إلى قائمة مشترياتك.`);
                       }}
                       className="rounded-xl border px-3 py-1.5 text-xs font-bold text-ink hover:border-brand"
                     >
-                      🛒 أضف لمشترياتي
+                      أضف لمشترياتي
                     </button>
                   </div>
                 </div>
 
                 <div className="space-y-3 border-t pt-3">
                   <details>
-                    <summary className="cursor-pointer text-xs font-bold text-brand">⚙️ تعديل الصلاحية أو مكان التخزين</summary>
+                    <summary className="cursor-pointer text-xs font-bold text-brand">تعديل الصلاحية أو مكان التخزين</summary>
                     <form onSubmit={(event) => updateBatch(event, batch)} className="mt-3 space-y-3 rounded-2xl bg-canvas p-3.5">
                       <div className="space-y-1">
                         <label htmlFor={`expiry-${batch.id}`} className="text-xs font-bold">تاريخ الصلاحية المطبوع</label>
@@ -2859,46 +2807,44 @@ export default function App() {
   const hasVerifiedConstraints = activeAllergens.length > 0;
   const firstName = profile?.full_name?.trim().split(/\s+/)[0] || null;
 
-  const navItems: { key: Tab; icon: string; label: string; badge?: number }[] = [
-    { key: "copilot", icon: "✨", label: "المساعد" },
-    { key: "search", icon: "🍲", label: "الوصفات" },
-    { key: "shopping", icon: "🛒", label: "مشترياتي", badge: pendingShoppingCount },
-    { key: "inventory", icon: "🏺", label: "مخزوني" },
-    { key: "barcode", icon: "📷", label: "الباركود" },
+  const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
+    { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: "المساعد" },
+    { key: "search", icon: <BookOpenIcon className="h-4.5 w-4.5" />, label: "الوصفات" },
+    { key: "shopping", icon: <ShoppingBagIcon className="h-4.5 w-4.5" />, label: "مشترياتي", badge: pendingShoppingCount },
+    { key: "inventory", icon: <ArchiveBoxIcon className="h-4.5 w-4.5" />, label: "مخزوني" },
+    { key: "barcode", icon: <BarcodeScanIcon className="h-4.5 w-4.5" />, label: "الباركود" },
   ];
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-6 px-4 pt-4 pb-28 sm:px-6 sm:pt-6 md:px-8 md:pb-12">
-      <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#F96302] via-[#EF5B00] to-[#D94E00] p-5 text-white shadow-md sm:p-7">
-        <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
-            <img
-              src="/foodwise-logo.png"
-              alt="FoodWise AI"
-              className="h-13 w-auto max-w-[200px] rounded-2xl bg-white px-3 py-1.5 object-contain shadow-xs sm:h-15"
-            />
-            <div className="space-y-0.5">
-              <p className="text-xs font-bold tracking-wide text-white/85">مطبخك المصري الذكي</p>
-              <p className="text-sm font-medium text-white/95 sm:text-base">
-                مخزونك · وصفات آمنة · مشتريات البيت في مكان واحد
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTab("account")}
-            className={`min-h-11 w-full shrink-0 rounded-2xl px-5 text-sm font-bold shadow-xs sm:w-auto ${
-              tab === "account" ? "bg-ink text-white" : "bg-white text-brand hover:bg-brand-soft"
-            }`}
-          >
-            {session ? (firstName ? `👤 حسابي · ${firstName}` : "👤 حسابي وأسرتي") : "👤 دخول أو حساب جديد"}
-          </button>
+    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-28 sm:px-6 sm:pt-5 md:px-8 md:pb-12">
+      <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border bg-white/95 px-4 py-3 shadow-xs backdrop-blur sm:px-6">
+        <div className="flex items-center gap-3">
+          <img
+            src="/foodwise-logo.png"
+            alt="FoodWise"
+            className="h-10 w-auto max-w-[160px] object-contain sm:h-11"
+          />
+          <span className="hidden border-r pr-3 text-xs font-semibold text-muted sm:inline">
+            مطبخك اليومي
+          </span>
         </div>
+        <button
+          type="button"
+          onClick={() => setTab("account")}
+          className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-bold ${
+            tab === "account"
+              ? "border-ink bg-ink text-white"
+              : "bg-canvas/70 text-ink hover:border-brand hover:text-brand"
+          }`}
+        >
+          <UserIcon className="h-4 w-4" />
+          <span>{session ? (firstName ? firstName : "حسابي") : "دخول"}</span>
+        </button>
       </header>
 
       <nav
         aria-label="التنقل الرئيسي"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-3xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-3xl md:rounded-2xl md:border md:p-1.5 md:shadow-xs"
       >
         {navItems.map((item) => {
           const active = tab === item.key;
@@ -2908,11 +2854,11 @@ export default function App() {
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => setTab(item.key)}
-              className={`relative flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-xs font-bold md:flex-row md:gap-2 md:px-4 md:text-sm ${
+              className={`relative flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-xs font-bold md:flex-row md:gap-2 md:px-4 md:text-sm ${
                 active ? "bg-brand-soft text-brand" : "text-muted hover:bg-surface-subtle/70 hover:text-ink"
               }`}
             >
-              <span className="text-base leading-none">{item.icon}</span>
+              {item.icon}
               <span>{item.label}</span>
               {item.badge !== undefined && item.badge > 0 && (
                 <span className="rounded-full bg-brand px-1.5 py-0.2 text-[11px] font-extrabold text-white">
@@ -2924,36 +2870,37 @@ export default function App() {
         })}
       </nav>
 
-      {warm === "warming" && <Banner tone="warn">⏳ جاري تشغيل الخادم (قد يستغرق لحظات في أول زيارة)…</Banner>}
-      {warm === "down" && <Banner tone="danger">تعذّر الاتصال بالخادم. تحقق من تشغيل الـ Backend المحلي.</Banner>}
-      {token && householdLoadState === "loading" && <Banner tone="warn">جاري تحميل بيانات الأسرة…</Banner>}
+      {warm === "warming" && <Banner tone="warn">جاري تشغيل الخادم (قد يستغرق لحظات في أول زيارة)...</Banner>}
+      {warm === "down" && <Banner tone="danger">تعذّر الاتصال بالخادم حاليًا. حاول تحديث الصفحة بعد لحظات.</Banner>}
+      {token && householdLoadState === "loading" && <Banner tone="warn">جاري تحميل بيانات الأسرة...</Banner>}
       {token && householdLoadState === "error" && <Banner tone="danger">تعذر تحميل الأسرة. حاول تسجيل الدخول مرة أخرى.</Banner>}
 
       {tab !== "account" && token && householdLoadState === "ready" && (
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white px-5 py-3 text-xs shadow-xs sm:text-sm">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white px-4 py-2.5 text-xs shadow-xs sm:text-sm">
           {!householdId ? (
             <>
-              <span className="font-medium text-muted">🏠 أنشئ أسرتك لتفعيل درع الحساسية والمخزون المنزلي.</span>
+              <span className="font-medium text-muted">أنشئ أسرتك لتفعيل حماية الحساسية والمخزون المنزلي.</span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
-                إعداد الأسرة ←
+                إعداد الأسرة
               </button>
             </>
           ) : hasVerifiedConstraints ? (
             <>
-              <span className="font-bold text-safe">
-                🛡️ أسرة {householdName || "البيت"} · الحساسية المحمية: {activeAllergens.join("، ")}
+              <span className="inline-flex items-center gap-1.5 font-bold text-safe">
+                <ShieldCheckIcon className="h-4 w-4 shrink-0" />
+                <span>أسرة {householdName || "البيت"} · الحساسية المحمية: {activeAllergens.join("، ")}</span>
               </span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
-                تعديل الحساسية
+                تعديل
               </button>
             </>
           ) : (
             <>
               <span className="font-medium text-muted">
-                ⚠️ أسرة {householdName || "البيت"} · لا توجد قيود حساسية مسجلة حاليًا
+                أسرة {householdName || "البيت"} · لا توجد قيود حساسية مسجلة
               </span>
               <button type="button" onClick={() => setTab("account")} className="font-bold text-brand hover:underline">
-                + إضافة حساسية
+                إضافة حساسية
               </button>
             </>
           )}
@@ -3067,8 +3014,9 @@ export default function App() {
                 {constraints.length > 0 && (
                   <ul className="flex flex-wrap gap-2.5">
                     {constraints.map((constraint) => (
-                      <li key={constraint.id} className="rounded-full border border-safe/30 bg-safe-soft px-4 py-1.5 text-xs font-bold text-safe">
-                        🛡️ {constraintLabel(constraint)}
+                      <li key={constraint.id} className="inline-flex items-center gap-1.5 rounded-full border border-safe/30 bg-safe-soft px-3.5 py-1.5 text-xs font-bold text-safe">
+                        <ShieldCheckIcon className="h-3.5 w-3.5" />
+                        <span>{constraintLabel(constraint)}</span>
                       </li>
                     ))}
                   </ul>

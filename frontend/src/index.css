@@ -83,6 +83,15 @@
     box-shadow: 0 0 0 3px rgba(249, 99, 2, 0.22);
     border-color: var(--color-brand);
   }
+
+  input.fw-bare-input,
+  input.fw-bare-input:focus,
+  input.fw-bare-input:focus-visible {
+    border: 0;
+    box-shadow: none;
+    outline: none;
+    background-color: transparent;
+  }
 }
 
 @keyframes fwFadeSlideUp {

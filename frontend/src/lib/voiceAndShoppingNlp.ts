@@ -47,35 +47,6 @@ export function isVoiceRecognitionSupported(): boolean {
   );
 }
 
-export function isSpeechSynthesisSupported(): boolean {
-  return typeof window !== "undefined" && "speechSynthesis" in window;
-}
-
-export function speakArabicText(text: string, onEnd?: () => void): boolean {
-  if (!isSpeechSynthesisSupported()) return false;
-  window.speechSynthesis.cancel();
-  const clean = text.replace(/[🛡️⚡🍲🛒✓↗📋📲🎉🧺🗣️🤖✨⚖️]/g, "").trim();
-  if (!clean) return false;
-  const utterance = new SpeechSynthesisUtterance(clean);
-  utterance.lang = "ar-EG";
-  utterance.rate = 1.0;
-  const voices = window.speechSynthesis.getVoices();
-  const arabicVoice =
-    voices.find((v) => v.lang.toLowerCase().startsWith("ar-eg")) ??
-    voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
-  if (arabicVoice) utterance.voice = arabicVoice;
-  utterance.onend = () => onEnd?.();
-  utterance.onerror = () => onEnd?.();
-  window.speechSynthesis.speak(utterance);
-  return true;
-}
-
-export function stopSpeakingArabic(): void {
-  if (isSpeechSynthesisSupported()) {
-    window.speechSynthesis.cancel();
-  }
-}
-
 export function useArabicVoiceInput(
   onFinalTranscript: (transcript: string) => void,
   token?: string | null,
@@ -163,23 +134,23 @@ export function useArabicVoiceInput(
         }
 
         setTranscribing(true);
-        setInterimText("⏳ جاري تحويل صوتك إلى نص عربي…");
+        setInterimText("جاري تحويل الصوت...");
         try {
           const base64Audio = await blobToBase64(blob);
           const res = await api.transcribeVoice(base64Audio, effectiveMime, tokenRef.current);
           const cleaned = res.transcript.trim();
           setInterimText("");
           if (!cleaned) {
-            setVoiceError("لم أسمع كلامًا واضحًا في التسجيل. قرّب الميكروفون وحاول مرة أخرى.");
+            setVoiceError("لم أسمع كلامًا واضحًا. حاول مرة أخرى.");
             return;
           }
           callbackRef.current(cleaned);
         } catch (err) {
           setInterimText("");
           if (err instanceof ApiError && err.status === 429) {
-            setVoiceError("طلبات صوتية كثيرة خلال دقيقة واحدة. انتظر ثواني وحاول مرة أخرى.");
+            setVoiceError("طلبات صوتية كثيرة. انتظر قليلًا وحاول مرة أخرى.");
           } else {
-            setVoiceError("تعذر تحويل التسجيل الصوتي حاليًا. تأكد من اتصال السيرفر المحلي وحاول مرة أخرى.");
+            setVoiceError("تعذر تحويل التسجيل الصوتي حاليًا. حاول مرة أخرى.");
           }
         } finally {
           setTranscribing(false);
@@ -190,11 +161,11 @@ export function useArabicVoiceInput(
       recorder.start();
       setListening(true);
       let seconds = 0;
-      setInterimText("🎙️ تحدث الآن… (0:00) — اضغط الزر الأحمر عند الانتهاء");
+      setInterimText("جاري التسجيل (0:00)...");
       timerRef.current = window.setInterval(() => {
         seconds += 1;
         const secLabel = String(seconds % 60).padStart(2, "0");
-        setInterimText(`🎙️ تحدث الآن… (0:${secLabel}) — اضغط الزر الأحمر عند الانتهاء`);
+        setInterimText(`جاري التسجيل (0:${secLabel})...`);
         if (seconds >= 20 && recorderRef.current && recorderRef.current.state !== "inactive") {
           recorderRef.current.stop();
         }

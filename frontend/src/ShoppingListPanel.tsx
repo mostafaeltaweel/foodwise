@@ -1,10 +1,14 @@
 import { useState, type FormEvent } from "react";
 import {
+  CopyIcon,
+  InlineVoiceMicButton,
+  PlusIcon,
+  ShareIcon,
+  TrashIcon,
+} from "./components/Icons";
+import {
   findMatchingShoppingItems,
-  isSpeechSynthesisSupported,
   parseShoppingConversationTurn,
-  speakArabicText,
-  stopSpeakingArabic,
   useArabicVoiceInput,
 } from "./lib/voiceAndShoppingNlp";
 
@@ -31,12 +35,6 @@ export interface NewShoppingNeedInput {
   barcode?: string | null;
 }
 
-interface ShoppingChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-}
-
 const STORAGE_PREFIX = "foodwise_shopping_needs_v1:";
 
 const SHOPPING_UNITS = [
@@ -50,33 +48,26 @@ const SHOPPING_UNITS = [
   "كرتونة",
 ];
 
-const QUICK_GROCERY_STAPLES: { icon: string; name: string; qty: string; unit: string }[] = [
-  { icon: "🥛", name: "لبن طازج", qty: "1", unit: "لتر" },
-  { icon: "🥚", name: "بيض", qty: "1", unit: "كرتونة" },
-  { icon: "🫓", name: "عيش بلدي", qty: "10", unit: "قطعة" },
-  { icon: "🍚", name: "أرز مصري", qty: "1", unit: "كجم" },
-  { icon: "🍝", name: "مكرونة", qty: "2", unit: "عبوة" },
-  { icon: "🫒", name: "زيت طهي", qty: "1", unit: "لتر" },
-  { icon: "🍅", name: "طماطم", qty: "1", unit: "كجم" },
-  { icon: "🧅", name: "بصل", qty: "1", unit: "كجم" },
-  { icon: "🥔", name: "بطاطس", qty: "1", unit: "كجم" },
-  { icon: "🍗", name: "صدور دجاج", qty: "1", unit: "كجم" },
-  { icon: "🧀", name: "جبنة بيضاء", qty: "500", unit: "جرام" },
-  { icon: "🧄", name: "ثوم", qty: "250", unit: "جرام" },
-];
-
-const VOICE_EXAMPLES = [
-  "هات ٢ كيلو طماطم ولتر لبن وكرتونة بيض",
-  "محتاج نص كيلو جبنة قريش و١٠ عيش بلدي",
-  "اشتريت اللبن والبيض",
-  "إيه اللي ناقص في مشترياتي؟",
+const QUICK_GROCERY_STAPLES: { name: string; qty: string; unit: string }[] = [
+  { name: "لبن طازج", qty: "1", unit: "لتر" },
+  { name: "بيض", qty: "1", unit: "كرتونة" },
+  { name: "عيش بلدي", qty: "10", unit: "قطعة" },
+  { name: "أرز مصري", qty: "1", unit: "كجم" },
+  { name: "مكرونة", qty: "2", unit: "عبوة" },
+  { name: "زيت طهي", qty: "1", unit: "لتر" },
+  { name: "طماطم", qty: "1", unit: "كجم" },
+  { name: "بصل", qty: "1", unit: "كجم" },
+  { name: "بطاطس", qty: "1", unit: "كجم" },
+  { name: "صدور دجاج", qty: "1", unit: "كجم" },
+  { name: "جبنة بيضاء", qty: "500", unit: "جرام" },
+  { name: "ثوم", qty: "250", unit: "جرام" },
 ];
 
 const SOURCE_BADGES: Record<ShoppingNeedItem["source"], string> = {
-  manual: "إضافة يدوية",
-  recipe: "نواقص وصفة",
-  barcode: "من الباركود",
-  pantry: "تعويض مخزون",
+  manual: "يدوي",
+  recipe: "وصفة",
+  barcode: "باركود",
+  pantry: "مخزون",
 };
 
 export function shoppingStorageKey(householdId: string | null): string {
@@ -124,7 +115,7 @@ export function buildShoppingNeedItem(input: NewShoppingNeedInput): ShoppingNeed
 export function formatShoppingListText(items: ShoppingNeedItem[], householdName?: string): string {
   const pending = items.filter((item) => !item.checked);
   const target = pending.length > 0 ? pending : items;
-  const header = `🛒 قائمة مشتريات ${householdName?.trim() ? householdName.trim() : "البيت"} — FoodWise AI`;
+  const header = `قائمة مشتريات ${householdName?.trim() ? householdName.trim() : "البيت"} — FoodWise`;
   const lines = target.map((item, index) => {
     const qtyPart = item.quantity ? ` (${item.quantity}${item.unit_label ? ` ${item.unit_label}` : ""})` : "";
     const notePart = item.note ? ` — ${item.note}` : "";
@@ -157,75 +148,53 @@ export function ShoppingListPanel({
   onMoveToInventory: (item: ShoppingNeedItem) => void;
 }) {
   const [chatInput, setChatInput] = useState("");
-  const [messages, setMessages] = useState<ShoppingChatMessage[]>([]);
-  const [autoSpeak, setAutoSpeak] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
+  const [statusNote, setStatusNote] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [qtyInput, setQtyInput] = useState("1");
   const [unitInput, setUnitInput] = useState("عبوة");
   const [noteInput, setNoteInput] = useState("");
-  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
   const [lastChipAdded, setLastChipAdded] = useState<string | null>(null);
 
   const pendingItems = items.filter((item) => !item.checked);
   const boughtItems = items.filter((item) => item.checked);
   const progressPct = items.length > 0 ? Math.round((boughtItems.length / items.length) * 100) : 0;
 
-  const pushConversation = (userText: string, replyText: string, speakReply = autoSpeak) => {
-    const baseId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setMessages((prev) => [
-      ...prev.slice(-6),
-      { id: `${baseId}-u`, role: "user", text: userText },
-      { id: `${baseId}-a`, role: "assistant", text: replyText },
-    ]);
-    if (speakReply && isSpeechSynthesisSupported()) {
-      setSpeaking(true);
-      speakArabicText(replyText, () => setSpeaking(false));
-    }
+  const showNotice = (text: string, tone: "ok" | "warn" = "ok") => {
+    setStatusNote({ tone, text });
   };
 
-  const executeConversationalCommand = (rawText: string, triggeredByVoice = false) => {
+  const executeCommand = (rawText: string) => {
     const clean = rawText.trim();
     if (!clean) return;
     const action = parseShoppingConversationTurn(clean);
     if (!action) {
-      pushConversation(
-        clean,
-        "لم ألتقط اسم الصنف بوضوح. جرّب مثلًا: «هات ٢ كيلو طماطم ولتر لبن» أو «اشتريت اللبن».",
-        triggeredByVoice || autoSpeak,
-      );
+      showNotice("لم ألتقط اسم الصنف. مثال: 2 كيلو طماطم ولتر لبن.", "warn");
       return;
     }
 
     if (action.kind === "read_list") {
       if (pendingItems.length === 0) {
-        pushConversation(
-          clean,
+        showNotice(
           boughtItems.length > 0
-            ? `أنجزت كل المطلوب! لديك ${boughtItems.length} أصناف مشتراة جاهزة للنقل إلى مخزونك.`
-            : "قائمة مشترياتك فارغة تمامًا الآن. قل لي ماذا تحتاج وسأسجله فورًا!",
-          true,
+            ? `اكتملت كل الأصناف (${boughtItems.length} جاهز للنقل للمخزون).`
+            : "القائمة فارغة حاليًا.",
         );
       } else {
         const summary = pendingItems
           .map((item) => `${item.name_ar}${item.quantity ? ` (${item.quantity} ${item.unit_label})` : ""}`)
           .join("، ");
-        pushConversation(
-          clean,
-          `باقي في مشترياتك ${pendingItems.length} أصناف: ${summary}.`,
-          true,
-        );
+        showNotice(`المتبقي (${pendingItems.length}): ${summary}`);
       }
       return;
     }
 
     if (action.kind === "clear_checked") {
       if (boughtItems.length === 0) {
-        pushConversation(clean, "لا توجد أصناف مشتراة لمسحها حاليًا.", triggeredByVoice || autoSpeak);
+        showNotice("لا توجد أصناف مشتراة لمسحها.", "warn");
       } else {
         const count = boughtItems.length;
         onClearChecked();
-        pushConversation(clean, `تم مسح ${count} أصناف مشتراة من القائمة.`, triggeredByVoice || autoSpeak);
+        showNotice(`تم مسح ${count} أصناف مشتراة.`);
       }
       return;
     }
@@ -233,18 +202,10 @@ export function ShoppingListPanel({
     if (action.kind === "mark_bought") {
       const matches = findMatchingShoppingItems(items, action.targets, true);
       if (matches.length === 0) {
-        pushConversation(
-          clean,
-          `لم أجد «${action.targets.join("، ")}» ضمن الأصناف المطلوبة حاليًا.`,
-          triggeredByVoice || autoSpeak,
-        );
+        showNotice(`لم أجد «${action.targets.join("، ")}» في القائمة.`, "warn");
       } else {
         for (const match of matches) onToggleChecked(match.id);
-        pushConversation(
-          clean,
-          `ممتاز! علّمت (${matches.map((m) => m.name_ar).join("، ")}) كتمّ الشراء ✓ — يمكنك نقلها لمخزونك الآن.`,
-          triggeredByVoice || autoSpeak,
-        );
+        showNotice(`تم الشراء: ${matches.map((m) => m.name_ar).join("، ")}.`);
       }
       return;
     }
@@ -252,36 +213,24 @@ export function ShoppingListPanel({
     if (action.kind === "remove_items") {
       const matches = findMatchingShoppingItems(items, action.targets, false);
       if (matches.length === 0) {
-        pushConversation(
-          clean,
-          `لم أجد «${action.targets.join("، ")}» في قائمة مشترياتك.`,
-          triggeredByVoice || autoSpeak,
-        );
+        showNotice(`لم أجد «${action.targets.join("، ")}» في القائمة.`, "warn");
       } else {
         for (const match of matches) onRemoveItem(match.id);
-        pushConversation(
-          clean,
-          `تم حذف (${matches.map((m) => m.name_ar).join("، ")}) من قائمة المشتريات.`,
-          triggeredByVoice || autoSpeak,
-        );
+        showNotice(`تم حذف: ${matches.map((m) => m.name_ar).join("، ")}.`);
       }
       return;
     }
 
     onAddItems(action.items);
     const addedSummary = action.items
-      .map((item) => `${item.name_ar} (${item.quantity ?? "1"} ${item.unit_label ?? "عبوة"})`)
+      .map((item) => `${item.name_ar}${item.quantity ? ` (${item.quantity} ${item.unit_label ?? "عبوة"})` : ""}`)
       .join("، ");
-    pushConversation(
-      clean,
-      `تمت الإضافة لقائمتك: ${addedSummary}.`,
-      triggeredByVoice || autoSpeak,
-    );
+    showNotice(`تمت الإضافة: ${addedSummary}.`);
   };
 
   const voice = useArabicVoiceInput((transcript) => {
     setChatInput("");
-    executeConversationalCommand(transcript, true);
+    executeCommand(transcript);
   }, token);
 
   const handleChatSubmit = (event: FormEvent) => {
@@ -289,7 +238,7 @@ export function ShoppingListPanel({
     if (!chatInput.trim()) return;
     const text = chatInput.trim();
     setChatInput("");
-    executeConversationalCommand(text, false);
+    executeCommand(text);
   };
 
   const handleManualAdd = (event: FormEvent) => {
@@ -307,6 +256,7 @@ export function ShoppingListPanel({
     setNameInput("");
     setQtyInput("1");
     setNoteInput("");
+    showNotice("تمت إضافة الصنف.");
   };
 
   const handleQuickChip = (staple: { name: string; qty: string; unit: string }) => {
@@ -321,22 +271,7 @@ export function ShoppingListPanel({
     setLastChipAdded(staple.name);
     window.setTimeout(() => {
       setLastChipAdded((current) => (current === staple.name ? null : current));
-    }, 1100);
-  };
-
-  const readListAloud = () => {
-    if (speaking) {
-      stopSpeakingArabic();
-      setSpeaking(false);
-      return;
-    }
-    const text =
-      pendingItems.length > 0
-        ? `لديك في قائمة المشتريات ${pendingItems.length} أصناف: ` +
-          pendingItems.map((i) => `${i.name_ar} ${i.quantity} ${i.unit_label}`).join("، و ")
-        : "قائمة مشترياتك مكتملة أو فارغة حاليًا.";
-    setSpeaking(true);
-    speakArabicText(text, () => setSpeaking(false));
+    }, 1000);
   };
 
   const copyToClipboard = async () => {
@@ -344,10 +279,9 @@ export function ShoppingListPanel({
     const text = formatShoppingListText(items, householdName);
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedNotice("✓ تم نسخ قائمة المشتريات للحافظة — جاهزة للإرسال.");
-      window.setTimeout(() => setCopiedNotice(null), 3200);
+      showNotice("تم نسخ القائمة للحافظة.");
     } catch {
-      setCopiedNotice("تعذر النسخ التلقائي؛ يمكنك المشاركة عبر واتساب مباشرة.");
+      showNotice("تعذر النسخ التلقائي؛ يمكنك المشاركة عبر واتساب.", "warn");
     }
   };
 
@@ -359,217 +293,138 @@ export function ShoppingListPanel({
   return (
     <div className="fw-enter mx-auto w-full max-w-4xl space-y-6">
       {guestDraftCount > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-brand/30 bg-brand-soft px-5 py-4 text-sm">
-          <span className="font-medium">لديك {guestDraftCount} صنف في مسودة الزائر قبل تسجيل الدخول. هل تريد ضمها لقائمة أسرتك؟</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand/25 bg-brand-soft px-5 py-3.5 text-sm">
+          <span className="font-medium">لديك {guestDraftCount} صنف في مسودة الزائر.</span>
           <button
             type="button"
             onClick={onMergeGuestDraft}
-            className="min-h-10 rounded-xl bg-brand px-4 text-xs font-bold text-white shadow-sm hover:bg-brand-hover"
+            className="min-h-9 rounded-xl bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
           >
-            دمج المسودة الآن
+            دمج مع قائمة الأسرة
           </button>
         </div>
       )}
 
-      <section className="fw-card space-y-6 p-6 sm:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-bold text-brand">
-              🎙️ تحدث أو اكتب بحرية مع قائمتك
-            </span>
-            <h2 className="text-2xl font-extrabold text-ink">قائمة مشترياتي الذكية</h2>
-            <p className="max-w-xl text-sm leading-relaxed text-muted">
-              قل طلبات البيت في جملة واحدة بصوتك (مثل: «هات ٢ كيلو طماطم ولتر لبن وكرتونة بيض») أو قل «اشتريت اللبن» أو «إيه اللي ناقص؟»!
-            </p>
+      <section className="fw-card space-y-5 p-5 sm:p-7">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-extrabold text-ink sm:text-2xl">مشترياتي</h2>
+            <p className="text-sm text-muted">اكتب الأصناف أو اضغط الميكروفون لإضافتها بسرعة.</p>
           </div>
-          <div className="flex flex-wrap gap-2 text-xs sm:text-sm">
-            {isSpeechSynthesisSupported() && (
+          {items.length > 0 && (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={readListAloud}
-                className={`min-h-11 rounded-xl border px-3.5 font-bold ${
-                  speaking ? "border-brand bg-brand-soft text-brand" : "bg-surface text-ink hover:bg-surface-subtle"
-                }`}
+                onClick={() => void copyToClipboard()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border bg-surface px-3.5 text-xs font-bold text-ink hover:bg-surface-subtle"
               >
-                {speaking ? "⏹ إيقاف القراءة" : "🔊 اسمع القائمة"}
+                <CopyIcon className="h-4 w-4" />
+                <span>نسخ</span>
               </button>
-            )}
-            {items.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void copyToClipboard()}
-                  className="min-h-11 rounded-xl border bg-surface px-3.5 font-semibold text-ink hover:bg-surface-subtle"
-                >
-                  📋 نسخ
-                </button>
-                <a
-                  href={whatsappHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex min-h-11 items-center rounded-xl bg-safe px-4 font-bold text-white shadow-sm hover:opacity-95"
-                >
-                  📲 واتساب
-                </a>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Conversational Voice + Natural Language Bar */}
-        <div className="space-y-3.5 rounded-3xl border border-brand/25 bg-gradient-to-b from-brand-soft/65 to-canvas/70 p-4 sm:p-5">
-          <form onSubmit={handleChatSubmit} className="flex flex-col gap-2.5 sm:flex-row">
-            <button
-              type="button"
-              disabled={voice.transcribing}
-              onClick={voice.toggleListening}
-              aria-pressed={voice.listening}
-              className={`flex min-h-13 shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-extrabold shadow-xs disabled:opacity-60 ${
-                voice.listening
-                  ? "animate-pulse bg-danger text-white"
-                  : "border-2 border-brand bg-white text-brand hover:bg-brand hover:text-white"
-              }`}
-            >
-              <span className="text-lg">{voice.transcribing ? "⏳" : voice.listening ? "🔴" : "🎤"}</span>
-              <span>
-                {voice.transcribing
-                  ? "جاري التحويل…"
-                  : voice.listening
-                    ? "اضغط لإرسال الصوت"
-                    : "تحدث بصوتك"}
-              </span>
-            </button>
-            <input
-              className="min-h-13 min-w-0 flex-1 rounded-2xl border bg-white px-4 text-base placeholder:text-muted/80"
-              placeholder="قل أو اكتب: هات ٢ كيلو طماطم ولتر لبن… أو: اشتريت اللبن"
-              value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : chatInput}
-              readOnly={voice.listening || voice.transcribing}
-              onChange={(event) => setChatInput(event.target.value)}
-            />
-            <button
-              type="submit"
-              disabled={!chatInput.trim() || voice.listening || voice.transcribing}
-              className="min-h-13 rounded-2xl bg-brand px-6 text-sm font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
-            >
-              نفّذ
-            </button>
-          </form>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-bold text-muted">جرّب أن تقول:</span>
-              {VOICE_EXAMPLES.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  onClick={() => executeConversationalCommand(example, false)}
-                  className="rounded-full border bg-white px-3 py-1 font-medium text-ink hover:border-brand hover:text-brand"
-                >
-                  «{example}»
-                </button>
-              ))}
-            </div>
-            {isSpeechSynthesisSupported() && (
-              <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-muted">
-                <input
-                  type="checkbox"
-                  checked={autoSpeak}
-                  onChange={(e) => setAutoSpeak(e.target.checked)}
-                  className="accent-brand"
-                />
-                <span>رد صوتي تلقائي</span>
-              </label>
-            )}
-          </div>
-
-          {voice.voiceError && (
-            <p className="rounded-2xl border border-danger/25 bg-danger-soft px-4 py-2.5 text-xs font-semibold text-danger">
-              {voice.voiceError}
-            </p>
-          )}
-
-          {messages.length > 0 && (
-            <div className="max-h-52 space-y-2 overflow-y-auto rounded-2xl bg-white/90 p-3.5 text-sm">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.role === "user" ? "justify-start" : "justify-end"}`}
-                >
-                  <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-2.5 leading-relaxed ${
-                      msg.role === "user"
-                        ? "bg-surface-subtle font-semibold text-ink"
-                        : "border border-safe/25 bg-safe-soft font-semibold text-safe"
-                    }`}
-                  >
-                    {msg.role === "user" ? `🗣️ ${msg.text}` : `🤖 ${msg.text}`}
-                  </div>
-                </div>
-              ))}
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-safe px-3.5 text-xs font-bold text-white hover:opacity-95"
+              >
+                <ShareIcon className="h-4 w-4" />
+                <span>مشاركة</span>
+              </a>
             </div>
           )}
         </div>
+
+        {/* Unified input bar with inline microphone icon */}
+        <form
+          onSubmit={handleChatSubmit}
+          className="flex items-center gap-1.5 rounded-2xl border bg-canvas/50 p-1.5 transition-all focus-within:border-brand focus-within:bg-white focus-within:ring-3 focus-within:ring-brand/15"
+        >
+          <input
+            className="fw-bare-input min-h-10 min-w-0 flex-1 px-3 text-sm text-ink placeholder:text-muted/80 sm:text-base"
+            placeholder="أضف صنفًا أو تحدث بطلباتك..."
+            value={(voice.listening || voice.transcribing) && voice.interimText ? voice.interimText : chatInput}
+            readOnly={voice.listening || voice.transcribing}
+            onChange={(event) => setChatInput(event.target.value)}
+          />
+          <InlineVoiceMicButton
+            listening={voice.listening}
+            transcribing={voice.transcribing}
+            onClick={voice.toggleListening}
+          />
+          <button
+            type="submit"
+            disabled={!chatInput.trim() || voice.listening || voice.transcribing}
+            className="min-h-10 shrink-0 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
+          >
+            إضافة
+          </button>
+        </form>
+
+        {voice.voiceError && (
+          <p className="rounded-xl border border-danger/25 bg-danger-soft px-4 py-2.5 text-xs font-semibold text-danger">
+            {voice.voiceError}
+          </p>
+        )}
+
+        {statusNote && (
+          <p
+            className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+              statusNote.tone === "warn"
+                ? "border-brand/25 bg-brand-soft text-brand"
+                : "border-safe/25 bg-safe-soft text-safe"
+            }`}
+          >
+            {statusNote.text}
+          </p>
+        )}
 
         {items.length > 0 && (
-          <div className="space-y-2.5 rounded-2xl bg-surface-subtle/80 p-4">
+          <div className="space-y-2 pt-1">
             <div className="flex items-center justify-between text-xs font-bold">
-              <span className="text-ink">
-                {progressPct === 100
-                  ? "🎉 اكتملت كل مشترياتك اليوم!"
-                  : `تقدّم التسوق: تم شراء ${boughtItems.length} من ${items.length} أصناف`}
-              </span>
-              <span className={progressPct === 100 ? "text-safe" : "text-brand"}>{progressPct}%</span>
+              <span className="text-muted">تم شراء {boughtItems.length} من {items.length}</span>
+              <span className={progressPct === 100 ? "text-safe" : "text-ink"}>{progressPct}%</span>
             </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-white">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-subtle">
               <div
-                className={`h-full rounded-full transition-all duration-500 ${progressPct === 100 ? "bg-safe" : "bg-brand"}`}
+                className={`h-full rounded-full transition-all duration-300 ${progressPct === 100 ? "bg-safe" : "bg-brand"}`}
                 style={{ width: `${progressPct}%` }}
               />
             </div>
           </div>
         )}
 
-        {copiedNotice && (
-          <p className="rounded-2xl border border-safe/30 bg-safe-soft px-4 py-3 text-sm font-semibold text-safe">
-            {copiedNotice}
-          </p>
-        )}
-
-        <div className="space-y-2.5">
-          <p className="text-xs font-bold text-muted">⚡ أو أضف بلمسة واحدة من أساسيات البيت المصري:</p>
-          <div className="flex flex-wrap gap-2">
-            {QUICK_GROCERY_STAPLES.map((staple) => {
-              const justAdded = lastChipAdded === staple.name;
-              return (
-                <button
-                  key={staple.name}
-                  type="button"
-                  onClick={() => handleQuickChip(staple)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold ${
-                    justAdded
-                      ? "border-safe bg-safe-soft text-safe"
-                      : "bg-white text-ink hover:border-brand hover:bg-brand-soft/60 hover:text-brand"
-                  }`}
-                >
-                  <span>{justAdded ? "✓" : staple.icon}</span>
-                  <span>{staple.name}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div className="flex flex-wrap gap-2">
+          {QUICK_GROCERY_STAPLES.map((staple) => {
+            const justAdded = lastChipAdded === staple.name;
+            return (
+              <button
+                key={staple.name}
+                type="button"
+                onClick={() => handleQuickChip(staple)}
+                className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
+                  justAdded
+                    ? "border-safe bg-safe-soft text-safe"
+                    : "bg-white text-ink hover:border-brand hover:text-brand"
+                }`}
+              >
+                {justAdded ? `تم: ${staple.name}` : staple.name}
+              </button>
+            );
+          })}
         </div>
 
-        <details className="rounded-2xl border bg-canvas/70 px-4 py-3">
-          <summary className="cursor-pointer text-xs font-bold text-muted hover:text-brand">
-            ➕ إضافة تفصيلية بحقول الكمية والوحدة والملاحظة
+        <details className="rounded-xl border bg-canvas/50 px-4 py-2.5">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-bold text-muted hover:text-ink">
+            <PlusIcon className="h-3.5 w-3.5" />
+            <span>إضافة بتفاصيل الكمية والوحدة</span>
           </summary>
-          <form onSubmit={handleManualAdd} className="mt-3.5 space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_6.5rem_8.5rem]">
+          <form onSubmit={handleManualAdd} className="mt-3 space-y-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_6.5rem_8.5rem]">
               <input
                 required
                 maxLength={120}
                 placeholder="اسم الصنف"
-                className="min-h-11 rounded-xl border bg-white px-4 text-sm"
+                className="min-h-11 rounded-xl border bg-white px-3.5 text-sm"
                 value={nameInput}
                 onChange={(event) => setNameInput(event.target.value)}
               />
@@ -595,93 +450,90 @@ export function ShoppingListPanel({
                 ))}
               </select>
             </div>
-            <div className="flex flex-col gap-3 sm:flex-row">
+            <div className="flex flex-col gap-2.5 sm:flex-row">
               <input
                 maxLength={140}
-                placeholder="ملاحظة اختيارية (مثال: كامل الدسم / بلدي طازج)"
-                className="min-h-11 min-w-0 flex-1 rounded-xl border bg-white px-4 text-sm"
+                placeholder="ملاحظة (اختياري)"
+                className="min-h-11 min-w-0 flex-1 rounded-xl border bg-white px-3.5 text-sm"
                 value={noteInput}
                 onChange={(event) => setNoteInput(event.target.value)}
               />
               <button
                 type="submit"
                 disabled={!nameInput.trim()}
-                className="min-h-11 rounded-xl bg-brand px-5 text-sm font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
+                className="min-h-11 rounded-xl bg-brand px-5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-40"
               >
-                + أضف
+                إضافة
               </button>
             </div>
           </form>
         </details>
       </section>
 
-      <section className="space-y-4">
+      <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
-          <h3 className="text-lg font-extrabold">مطلوب شراؤه ({pendingItems.length})</h3>
+          <h3 className="text-base font-extrabold text-ink">مطلوب شراؤه ({pendingItems.length})</h3>
           {boughtItems.length > 0 && (
             <button
               type="button"
               onClick={onClearChecked}
               className="text-xs font-bold text-danger hover:underline"
             >
-              مسح ما تم شراؤه ({boughtItems.length})
+              مسح المشتريات المكتملة ({boughtItems.length})
             </button>
           )}
         </div>
 
         {items.length === 0 && (
-          <div className="fw-card space-y-2 p-10 text-center">
-            <div className="text-4xl">🧺</div>
-            <h4 className="text-base font-bold text-ink">قائمتك جاهزة تستمع لك</h4>
-            <p className="mx-auto max-w-md text-sm text-muted">
-              اضغط زر «🎤 تحدث بصوتك» بالأعلى وقل طلبات البيت في جملة واحدة، أو اختر من الشرائح السريعة والوصفات!
-            </p>
+          <div className="fw-card p-10 text-center">
+            <p className="text-sm font-semibold text-ink">قائمتك فارغة حاليًا</p>
+            <p className="mt-1 text-xs text-muted">اختر من الأساسيات أعلاه أو اكتب احتياجاتك في الشريط.</p>
           </div>
         )}
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {pendingItems.map((item) => (
             <article
               key={item.id}
-              className="fw-card-interactive flex flex-wrap items-center justify-between gap-4 p-4 sm:px-6"
+              className="fw-card flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5"
             >
-              <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3.5">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                 <input
                   type="checkbox"
                   checked={item.checked}
                   onChange={() => onToggleChecked(item.id)}
-                  className="mt-1 h-5 w-5 rounded accent-brand"
+                  className="h-4.5 w-4.5 rounded accent-brand"
                 />
-                <div className="min-w-0 space-y-1">
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-bold text-ink">{item.name_ar}</span>
+                    <span className="text-sm font-bold text-ink sm:text-base">{item.name_ar}</span>
                     {item.quantity && (
-                      <span className="rounded-full bg-surface-subtle px-3 py-0.5 text-xs font-bold text-ink">
+                      <span className="rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-semibold text-ink">
                         {item.quantity} {item.unit_label}
                       </span>
                     )}
-                    <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-semibold text-brand">
+                    <span className="rounded-full bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
                       {SOURCE_BADGES[item.source]}
                     </span>
                   </div>
-                  {item.note && <p className="text-xs leading-relaxed text-muted">{item.note}</p>}
+                  {item.note && <p className="mt-0.5 text-xs text-muted">{item.note}</p>}
                 </div>
               </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => onToggleChecked(item.id)}
-                  className="min-h-10 rounded-xl border border-safe/35 bg-safe-soft px-3.5 text-xs font-bold text-safe hover:bg-safe hover:text-white"
+                  className="min-h-9 rounded-xl border border-safe/30 bg-safe-soft px-3 text-xs font-bold text-safe hover:bg-safe hover:text-white"
                 >
-                  تم الشراء ✓
+                  تم الشراء
                 </button>
                 <button
                   type="button"
                   aria-label={`حذف ${item.name_ar}`}
                   onClick={() => onRemoveItem(item.id)}
-                  className="min-h-10 rounded-xl border px-3 text-xs text-muted hover:border-danger hover:bg-danger-soft hover:text-danger"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border text-muted hover:border-danger hover:bg-danger-soft hover:text-danger"
                 >
-                  ✕
+                  <TrashIcon className="h-4 w-4" />
                 </button>
               </div>
             </article>
@@ -689,24 +541,22 @@ export function ShoppingListPanel({
         </div>
 
         {boughtItems.length > 0 && (
-          <div className="space-y-3 pt-3">
-            <h4 className="px-1 text-sm font-bold text-muted">
-              ✓ تم شراؤه ({boughtItems.length}) — بضغطة واحدة انقله إلى مخزونك المنزلي
-            </h4>
+          <div className="space-y-2.5 pt-3">
+            <h4 className="px-1 text-xs font-bold text-muted">تم شراؤه ({boughtItems.length})</h4>
             {boughtItems.map((item) => (
               <article
                 key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed bg-white/75 p-4 sm:px-6"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed bg-white/70 px-4 py-3 sm:px-5"
               >
-                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                   <input
                     type="checkbox"
                     checked={item.checked}
                     onChange={() => onToggleChecked(item.id)}
-                    className="h-5 w-5 accent-safe"
+                    className="h-4.5 w-4.5 accent-safe"
                   />
                   <div className="min-w-0">
-                    <span className="text-base font-semibold text-muted line-through">{item.name_ar}</span>
+                    <span className="text-sm font-medium text-muted line-through">{item.name_ar}</span>
                     {item.quantity && (
                       <span className="mr-2 text-xs text-muted">
                         ({item.quantity} {item.unit_label})
@@ -718,17 +568,17 @@ export function ShoppingListPanel({
                   <button
                     type="button"
                     onClick={() => onMoveToInventory(item)}
-                    className="min-h-10 rounded-xl bg-brand px-4 text-xs font-bold text-white shadow-sm hover:bg-brand-hover"
+                    className="min-h-9 rounded-xl bg-brand px-3.5 text-xs font-bold text-white hover:bg-brand-hover"
                   >
-                    + انقل لمخزوني
+                    نقل لمخزوني
                   </button>
                   <button
                     type="button"
                     aria-label={`حذف ${item.name_ar}`}
                     onClick={() => onRemoveItem(item.id)}
-                    className="min-h-10 rounded-xl border px-3 text-xs text-muted hover:text-danger"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border text-muted hover:text-danger"
                   >
-                    ✕
+                    <TrashIcon className="h-4 w-4" />
                   </button>
                 </div>
               </article>

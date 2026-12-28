@@ -1,6 +1,15 @@
+const configuredApiUrl = (
+  (import.meta.env.VITE_API_URL as string | undefined) ||
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)
+)
+  ?.trim()
+  .replace(/\/$/, "");
+
 export const API_URL: string =
-  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ??
-  "http://localhost:8000";
+  configuredApiUrl ||
+  (import.meta.env.PROD
+    ? "https://foodwise-djb1.onrender.com"
+    : "http://localhost:8000");
 
 export type MeasureStatus = "verified" | "taste_only" | "unverified";
 export type PreparationState = "raw" | "cooked" | "as_sold";
