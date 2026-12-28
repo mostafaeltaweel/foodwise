@@ -46,7 +46,7 @@ from app.services.households import TargetScope
 
 DEFAULT_RRF_K = 60
 DEFAULT_TOP_K = 5
-MAX_TOP_K = 25
+MAX_TOP_K = 200
 DEFAULT_CANDIDATE_POOL = 20
 DEFAULT_NEAR_EXPIRY_DAYS = 3
 SCORE_QUANT = Decimal("0.000001")

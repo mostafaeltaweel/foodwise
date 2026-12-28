@@ -418,6 +418,114 @@ export interface OrderInventorySyncResult {
   skipped_items: string[];
 }
 
+export type MealPlanMealType = "breakfast" | "lunch" | "dinner" | "snack";
+export type PricingStatus = "store_offer" | "catalog_price" | "unpriced";
+
+export interface MealPlanGenerateInput {
+  days?: number;
+  meals_per_day?: number;
+  servings?: number | null;
+  budget_egp?: string | null;
+  cuisine?: string | null;
+  query_text?: string;
+  start_date?: string | null;
+  target_scope?: TargetScope;
+  target_member_ids?: string[];
+  prioritize_near_expiry?: boolean;
+  save_plan?: boolean;
+}
+
+export interface MealPlanItemOut {
+  recipe_id: string;
+  slug: string;
+  title_ar: string;
+  title_en: string;
+  image_url: string | null;
+  cuisine: string | null;
+  planned_date: string;
+  meal_type: MealPlanMealType;
+  servings: number;
+  source_url: string;
+  matched_pantry_slugs: string[];
+  near_expiry_matched_slugs: string[];
+  missing_ingredient_slugs: string[];
+  pantry_coverage_ratio: string;
+  has_unverified_units: boolean;
+  explanation_ar: string | null;
+}
+
+export interface MealPlanShoppingItemOut {
+  ingredient_id: string;
+  slug: string;
+  name_ar: string;
+  name_en: string;
+  required_canonical_qty: string;
+  available_home_qty: string;
+  missing_canonical_qty: string;
+  canonical_unit: CanonicalUnit;
+  pricing_status: PricingStatus;
+  selected_product_id: string | null;
+  selected_product_name_ar: string | null;
+  selected_product_name_en: string | null;
+  selected_store_offer_id: string | null;
+  store_id: string | null;
+  pack_size_value: string | null;
+  packs_to_buy: number;
+  unit_pack_price_egp: string;
+  line_pack_cost_egp: string;
+  line_consumption_cost_egp: string;
+}
+
+export interface UseItFirstItemOut {
+  ingredient_slug: string;
+  name_ar: string;
+  name_en: string;
+  days_until_expiry: number | null;
+  recipes_using_count: number;
+}
+
+export interface MealPlanGenerateResult {
+  plan_id: string | null;
+  shopping_list_id: string | null;
+  title: string;
+  start_date: string;
+  end_date: string;
+  days: number;
+  meals_per_day: number;
+  servings: number;
+  budget_egp: string | null;
+  estimated_pack_cost_egp: string;
+  estimated_consumption_cost_egp: string;
+  budget_exceeded: boolean;
+  budget_gap_egp: string;
+  generation_mode: string;
+  model_used: string | null;
+  summary_ar: string;
+  summary_en: string;
+  items: MealPlanItemOut[];
+  shopping_items: MealPlanShoppingItemOut[];
+  use_it_first_items: UseItFirstItemOut[];
+  unverified_ingredients: string[];
+  unpriced_ingredients: string[];
+  safety_notices_ar: string[];
+  excluded_counts_by_state: Record<string, number>;
+  active_allergens: AllergenCode[];
+}
+
+export interface SavedMealPlanSummary {
+  id: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  household_size: number;
+  budget_egp: string | null;
+  estimated_pack_cost_egp: string;
+  estimated_consumption_cost_egp: string;
+  status: string;
+  created_at: string;
+  items: MealPlanItemOut[];
+}
+
 export interface RecipeInteractionSummary {
   saved_recipe_ids: string[];
   disliked_recipe_ids: string[];
@@ -831,6 +939,18 @@ export const api = {
     request<OrderInventorySyncResult>(
       `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/sync-inventory`,
       { method: "POST" },
+      token,
+    ),
+  generateMealPlan: (householdId: string, payload: MealPlanGenerateInput, token: string) =>
+    request<MealPlanGenerateResult>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/generate`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  mealPlans: (householdId: string, token: string) =>
+    request<SavedMealPlanSummary[]>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans`,
+      {},
       token,
     ),
 };

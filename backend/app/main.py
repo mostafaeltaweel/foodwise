@@ -45,6 +45,8 @@ from app.schemas import (
     InventoryBatchCreate,
     InventoryBatchOut,
     InventoryBatchUpdate,
+    MealPlanGenerateOut,
+    MealPlanGenerateRequest,
     OrderInventorySyncOut,
     OrderOut,
     ProductPriceCreate,
@@ -57,6 +59,7 @@ from app.schemas import (
     RecipeInteractionSummaryOut,
     RecipeSearchRequest,
     RecipeSearchResponse,
+    SavedMealPlanSummaryOut,
     StoreInventoryReservationOut,
     StorefrontOfferOut,
     VoiceTranscribeRequest,
@@ -141,6 +144,7 @@ from app.services.store_inventory import (
     reserve_checkout_inventory,
 )
 from app.services.storefront import list_storefront_categories, list_storefront_offers
+from app.services.meal_planner import generate_meal_plan, list_household_meal_plans
 from app.services.voice import (
     VoiceTranscriptionError,
     VoiceValidationError,
@@ -1029,6 +1033,48 @@ def create_app(
                 expected_dimensions=settings.embedding_dimensions,
             )
         return RecipeSearchResponse.model_validate(result)
+
+    @app.get(
+        "/api/v1/households/{household_id}/meal-plans",
+        response_model=list[SavedMealPlanSummaryOut],
+        tags=["meal_plans"],
+    )
+    def get_meal_plans(
+        household_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[SavedMealPlanSummaryOut]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return list_household_meal_plans(conn, household_id)
+
+    @app.post(
+        "/api/v1/households/{household_id}/meal-plans/generate",
+        response_model=MealPlanGenerateOut,
+        tags=["meal_plans"],
+    )
+    def post_generate_meal_plan(
+        household_id: UUID,
+        payload: MealPlanGenerateRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> MealPlanGenerateOut:
+        enforce_user_rate_limit(user.id, ai_limiter, scope="meal_plan")
+        try:
+            return generate_meal_plan(
+                actor_user_id=user.id,
+                household_id=household_id,
+                request=payload,
+                pool=pool,
+                settings=settings,
+                rls_tx_fn=db.rls_transaction,
+                load_constraints_fn=_load_verified_household_constraints,
+            )
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
 
     @app.post(
         "/api/v1/copilot/ask",

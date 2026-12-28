@@ -539,7 +539,7 @@ class RecipeSearchRequest(_StrictInput):
     target_scope: TargetScope = "whole_household"
     target_member_ids: list[UUID] = Field(default_factory=list, max_length=25)
     cuisine: str | None = Field(default=None, min_length=1, max_length=60)
-    top_k: int = Field(default=5, ge=1, le=25)
+    top_k: int = Field(default=5, ge=1, le=200)
     near_expiry_days: int = Field(default=3, ge=0, le=30)
 
     @model_validator(mode="after")
@@ -893,3 +893,119 @@ class OrderInventorySyncOut(_ReadModel):
     already_synced: bool = False
     added_batches: list[InventoryBatchOut] = Field(default_factory=list)
     skipped_items: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Context 2 — Lean LangGraph Meal Planner & Pack-Level Cost Engine
+# ---------------------------------------------------------------------------
+MealPlanMealType = Literal["breakfast", "lunch", "dinner", "snack"]
+PricingStatus = Literal["store_offer", "catalog_price", "unpriced"]
+
+
+class MealPlanGenerateRequest(_StrictInput):
+    """Input payload for deterministic-first Lean LangGraph meal plan generation."""
+
+    days: int = Field(default=3, ge=1, le=7)
+    meals_per_day: int = Field(default=2, ge=1, le=3)
+    servings: int | None = Field(default=None, ge=1, le=20)
+    budget_egp: Decimal | None = Field(
+        default=None, ge=Decimal("0"), max_digits=12, decimal_places=2
+    )
+    cuisine: str | None = Field(default=None, min_length=1, max_length=60)
+    query_text: str = Field(default="", max_length=300)
+    start_date: date | None = None
+    target_scope: TargetScope = "whole_household"
+    target_member_ids: list[UUID] = Field(default_factory=list, max_length=25)
+    prioritize_near_expiry: bool = True
+    save_plan: bool = True
+
+
+class MealPlanItemOut(_ReadModel):
+    recipe_id: UUID
+    slug: str
+    title_ar: str
+    title_en: str
+    image_url: str | None = None
+    cuisine: str | None = None
+    planned_date: date
+    meal_type: MealPlanMealType
+    servings: int
+    source_url: str
+    matched_pantry_slugs: list[str] = Field(default_factory=list)
+    near_expiry_matched_slugs: list[str] = Field(default_factory=list)
+    missing_ingredient_slugs: list[str] = Field(default_factory=list)
+    pantry_coverage_ratio: Decimal = Decimal("0.0000")
+    has_unverified_units: bool = False
+    explanation_ar: str | None = None
+
+
+class MealPlanShoppingItemOut(_ReadModel):
+    ingredient_id: UUID
+    slug: str
+    name_ar: str
+    name_en: str
+    required_canonical_qty: Decimal
+    available_home_qty: Decimal
+    missing_canonical_qty: Decimal
+    canonical_unit: CanonicalUnit
+    pricing_status: PricingStatus
+    selected_product_id: UUID | None = None
+    selected_product_name_ar: str | None = None
+    selected_product_name_en: str | None = None
+    selected_store_offer_id: UUID | None = None
+    store_id: UUID | None = None
+    pack_size_value: Decimal | None = None
+    packs_to_buy: int = 0
+    unit_pack_price_egp: Decimal = Decimal("0.00")
+    line_pack_cost_egp: Decimal = Decimal("0.00")
+    line_consumption_cost_egp: Decimal = Decimal("0.00")
+
+
+class UseItFirstItemOut(_ReadModel):
+    ingredient_slug: str
+    name_ar: str
+    name_en: str
+    days_until_expiry: int | None = None
+    recipes_using_count: int = 0
+
+
+class MealPlanGenerateOut(_ReadModel):
+    plan_id: UUID | None = None
+    shopping_list_id: UUID | None = None
+    title: str
+    start_date: date
+    end_date: date
+    days: int
+    meals_per_day: int
+    servings: int
+    budget_egp: Decimal | None = None
+    estimated_pack_cost_egp: Decimal = Decimal("0.00")
+    estimated_consumption_cost_egp: Decimal = Decimal("0.00")
+    budget_exceeded: bool = False
+    budget_gap_egp: Decimal = Decimal("0.00")
+    generation_mode: str
+    model_used: str | None = None
+    summary_ar: str
+    summary_en: str
+    items: list[MealPlanItemOut] = Field(default_factory=list)
+    shopping_items: list[MealPlanShoppingItemOut] = Field(default_factory=list)
+    use_it_first_items: list[UseItFirstItemOut] = Field(default_factory=list)
+    unverified_ingredients: list[str] = Field(default_factory=list)
+    unpriced_ingredients: list[str] = Field(default_factory=list)
+    safety_notices_ar: list[str] = Field(default_factory=list)
+    excluded_counts_by_state: dict[str, int] = Field(default_factory=dict)
+    active_allergens: list[AllergenCode] = Field(default_factory=list)
+
+
+class SavedMealPlanSummaryOut(_ReadModel):
+    id: UUID
+    title: str
+    start_date: date
+    end_date: date
+    household_size: int
+    budget_egp: Decimal | None = None
+    estimated_pack_cost_egp: Decimal
+    estimated_consumption_cost_egp: Decimal
+    status: str
+    created_at: datetime
+    items: list[MealPlanItemOut] = Field(default_factory=list)

@@ -25,6 +25,7 @@ import {
   type UserProfile,
 } from "./lib/api";
 import { FamilyHubPanel } from "./FamilyHubPanel";
+import { MealPlannerPanel } from "./MealPlannerPanel";
 import { StorefrontPanel, type StorefrontView } from "./StorefrontPanel";
 import {
   ALLERGEN_LABELS_BY_LANG,
@@ -74,7 +75,7 @@ import {
 } from "./components/Icons";
 import { supabase } from "./lib/supabase";
 
-type Tab = "copilot" | "search" | "store" | "shopping" | "inventory" | "barcode" | "account";
+type Tab = "copilot" | "plan" | "search" | "store" | "shopping" | "inventory" | "barcode" | "account";
 type HouseholdLoadState = "idle" | "loading" | "ready" | "error";
 type AuthMode = "sign-in" | "sign-up" | "forgot";
 type AuthBannerState = { tone: "danger" | "ok" | "warn"; text: string };
@@ -119,12 +120,15 @@ const UNIT_LABELS: Record<CanonicalUnit, string> = {
 
 const RECIPE_CUISINES = [
   { value: "egyptian", label: "مصري" },
-  { value: "lebanese", label: "لبناني" },
   { value: "syrian", label: "سوري" },
   { value: "moroccan", label: "مغربي" },
   { value: "tunisian", label: "تونسي" },
   { value: "turkish", label: "تركي" },
+  { value: "greek", label: "يوناني" },
   { value: "italian", label: "إيطالي" },
+  { value: "spanish", label: "إسباني" },
+  { value: "mexican", label: "مكسيكي" },
+  { value: "british", label: "بريطاني" },
 ];
 
 const SAMPLE_EGYPTIAN_BARCODES = [
@@ -1780,7 +1784,7 @@ function SearchPanel({
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requestSequence = useRef(0);
-  const pageSize = 6;
+  const pageSize = 12;
   const scopeKey = targetScope === "selected_members" ? targetMemberIds.slice().sort().join(",") : "whole";
   const loadRecipes = async (queryText: string, selectedCuisine = cuisine) => {
     const sequence = ++requestSequence.current;
@@ -1790,7 +1794,7 @@ function SearchPanel({
     try {
       const result = await api.searchRecipes(queryText, householdId, token, {
         cuisine: selectedCuisine || null,
-        topK: 25,
+        topK: 160,
         ...(householdId && targetScope === "selected_members" && targetMemberIds.length > 0
           ? { targetScope, targetMemberIds }
           : {}),
@@ -1801,7 +1805,7 @@ function SearchPanel({
         try {
           const guestResult = await api.searchRecipes(queryText, null, null, {
             cuisine: selectedCuisine || null,
-            topK: 25,
+            topK: 160,
           });
           if (sequence === requestSequence.current) setRes(guestResult);
           return;
@@ -1861,7 +1865,14 @@ function SearchPanel({
       <section className="fw-card space-y-5 p-5 sm:p-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
-            <h2 className="text-2xl font-extrabold text-ink">{t.recipesTitle}</h2>
+            <h2 className="text-2xl font-extrabold text-ink">
+              {t.recipesTitle}
+              {recipes.length > 0 && (
+                <span className="mx-2 rounded-full bg-brand-soft px-2.5 py-0.5 text-sm font-extrabold text-brand">
+                  {recipes.length}
+                </span>
+              )}
+            </h2>
             <p className="text-sm text-muted">{t.recipesSubtitle}</p>
           </div>
           {cookedThisWeek > 0 && (
@@ -1951,7 +1962,7 @@ function SearchPanel({
                   active ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                 }`}
               >
-                {option.label}
+                {getCuisineLabel(option.value, lang)}
               </button>
             );
           })}
@@ -4390,6 +4401,7 @@ export default function App() {
 
   const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
     { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: t.navCopilot },
+    { key: "plan", icon: <ChefHatIcon className="h-4.5 w-4.5" />, label: t.navPlan },
     { key: "search", icon: <BookOpenIcon className="h-4.5 w-4.5" />, label: t.navRecipes },
     { key: "store", icon: <StoreIcon className="h-4.5 w-4.5" />, label: t.navStore, badge: storeCartCount },
     { key: "shopping", icon: <ShoppingBagIcon className="h-4.5 w-4.5" />, label: t.navShopping, badge: pendingShoppingCount },
@@ -4465,7 +4477,7 @@ export default function App() {
 
       <nav
         aria-label={lang === "ar" ? "التنقل الرئيسي" : "Main navigation"}
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-2xl border-t bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-4xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-2xl overflow-x-auto border-t bg-white/95 px-1.5 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-5xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
       >
         {navItems.map((item) => {
           const active = tab === item.key;
@@ -4713,6 +4725,25 @@ export default function App() {
             onToggleDislike={handleToggleDislikeRecipe}
             onAddShoppingNeeds={addShoppingNeeds}
             onOpenShoppingList={() => setTab("shopping")}
+            onOpenAccount={() => setTab("account")}
+            scopeBar={mealScopeBarNode}
+          />
+        )}
+        {tab === "plan" && (
+          <MealPlannerPanel
+            lang={lang}
+            token={token}
+            householdId={householdId}
+            defaultBudgetEgp={household?.default_budget_egp ?? null}
+            targetScope={mealTargetScope}
+            targetMemberIds={selectedMealMemberIds}
+            onAddShoppingNeeds={addShoppingNeeds}
+            onOpenShoppingList={() => setTab("shopping")}
+            onStoreCartUpdated={(openDrawer) => {
+              setTab("store");
+              setStoreInitialView("catalog");
+              if (openDrawer) setCartDrawerOpen(true);
+            }}
             onOpenAccount={() => setTab("account")}
             scopeBar={mealScopeBarNode}
           />

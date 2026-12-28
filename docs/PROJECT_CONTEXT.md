@@ -1,7 +1,7 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
 - **Last Updated:** `2026-12-28`
-- **Current Milestone:** **Phase 3A Customer Commerce + Smart Sync + 160-Recipe Real Catalog Live** — Full bilingual (`AR / EN`, `RTL ↔ LTR`) Customer App with strict Copilot login gate, Cairo Storefront (`Products | My Orders` top switcher + slide-over Cart & Checkout Drawer), automatic `Shopping ↔ Pantry ↔ Store` sync, Family Hub (ages, newborns, memorial archive, per-member & deletable allergens), universal Barcode Scanner (12 1D/2D formats, native `BarcodeDetector`, lens switch, torch, photo scan, OFF v3→v2 & UPC/EAN fallback), `160` embedded real recipes, and `49/49` RLS tables on Supabase.
+- **Current Milestone:** **Phase 3B Lean LangGraph Meal Planner & Full 160-Recipe Catalog Live** — Bilingual (`AR / EN`, `RTL ↔ LTR`) Customer App with strict Copilot login gate, Lean `LangGraph` Meal & Pack-Cost Planner (`خطتي / Meal Plan`), full **160-recipe** catalog browsing across 10 live cuisines (`MAX_TOP_K = 200`), Cairo Storefront (`Products | My Orders` top switcher + slide-over Cart & Checkout Drawer), automatic `Shopping ↔ Pantry ↔ Store` sync, Family Hub, universal Barcode Scanner, and `49/49` RLS tables on Supabase.
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
@@ -55,7 +55,8 @@
 | `backend/app/db.py` | `init_pool` (`prepare_threshold=None`), `db_transaction`, `rls_transaction`, `backend_write_transaction` (`SET LOCAL ROLE foodwise_backend`), `ping_db` |
 | `backend/app/auth.py` | `AuthenticatedUser`, `verify_supabase_token`, `get_current_user`, `get_optional_user` |
 | `backend/app/schemas.py` | Strict Pydantic v2 `Decimal` contracts including `InventoryBatchOut` (`ingredient_name_ar`/`en`), `OrderOut` (`inventory_synced`), `OrderInventorySyncOut`, `PublicStoreOut`, `CartOut`, `CustomerAddressOut`, `HouseholdMemberProfileOut` |
-| `backend/app/main.py` | `/health`, `GET /api/v1/stores`, `GET /stores/{id}/categories`, `GET /stores/{id}/offers`, `GET/POST/DELETE /addresses`, `GET/PUT/DELETE /cart...`, `POST /checkout`, `GET /orders`, **`POST /orders/{order_id}/sync-inventory`**, `GET /products/barcode/{ean}`, `GET/PATCH /profile`, `GET/POST/PATCH /households`, `/member-profiles`, `GET/POST/DELETE /dietary-constraints`, `/recipe-interactions`, `/inventory`, `/inventory/deduct`, `POST /prices`, `POST /recipes/search`, **`POST /copilot/ask` (strictly requires JWT `401`)**, `POST /voice/transcribe` |
+| `backend/app/main.py` | `/health`, `GET /api/v1/stores`, `GET /stores/{id}/categories`, `GET /stores/{id}/offers`, `GET/POST/DELETE /addresses`, `GET/PUT/DELETE /cart...`, `POST /checkout`, `GET /orders`, `POST /orders/{order_id}/sync-inventory`, **`POST /households/{id}/meal-plans/generate`**, **`GET /households/{id}/meal-plans`**, `GET /products/barcode/{ean}`, `GET/PATCH /profile`, `GET/POST/PATCH /households`, `/member-profiles`, `GET/POST/DELETE /dietary-constraints`, `/recipe-interactions`, `/inventory`, `/inventory/deduct`, `POST /prices`, `POST /recipes/search` (`top_k <= 200`), `POST /copilot/ask` (strictly requires JWT `401`), `POST /voice/transcribe` |
+| `backend/app/services/meal_planner.py` | Single lean `langgraph.graph.StateGraph` (`extract_intent → select_schedule → compute_costs → generate_explanation`), exact `Decimal` pack-ceiling vs. consumption cost, valid-only pantry subtraction, near-expiry rescue priority, store offer matching (no `cost_price_egp`), zero DB hold during LLM/embedding calls, and deterministic fallback |
 | `backend/app/services/commerce.py` | Public stores (`v_public_stores`), Egyptian addresses, persistent carts, atomic `checkout_open_cart` (`foodwise_backend`, `Decimal` math, zero leaked cost), `list_household_orders`, idempotent `sync_order_to_inventory` (`rls_transaction` + `order_inventory_syncs`) |
 | `backend/app/services/barcode.py` | Catalog-first lookup + UPC-A/EAN-13/GTIN-14 leading-zero equivalence + Open Food Facts v3→v2 global fallback (`product_name_ar/en/fr` chain, always `is_estimated=True, is_verified=False, latest_price=None`) |
 | `backend/app/services/{allergens,copilot,expiry,households,inventory,rag,rate_limit,store_inventory,storefront,units,voice}.py` | Core deterministic domain & grounded RAG services |
@@ -67,6 +68,7 @@
 - **Design System (`index.html`, `src/index.css`):** Warm orange gradient brand banner (`#F96302`), `Cairo` + `IBM Plex Sans Arabic`, 8pt spacing rhythm, `AR | EN` toggle (`src/lib/i18n.ts`, `RTL ↔ LTR`, synced with `profiles.preferred_lang`), inline voice mic button inside unified search bars (TTS removed).
 - **Modules:**
   - `src/App.tsx`: Header Cart button + `EN/AR` + Account; 6 customer views (`Assistant` [strict login lock screen], `Recipes`, `Store`, `Shopping`, `Pantry`, `Barcode`) + `Account & Family` hub (with Auth recovery/reset/change password + `My Store Orders` shortcut); automatic `Shopping → Pantry` sync toggle (safe unit matching + toast); `onOrderPlaced` auto-checks matching shopping items; empty-pantry restock links; **Universal Barcode Scanner** (12 1D/2D formats, native `BarcodeDetector`, rear-main lens picker + switch lens, torch toggle, native autofocus photo scan, actionable `not_found` add card).
+  - `src/MealPlannerPanel.tsx`: Full AR/EN Lean `LangGraph` Meal & Pack-Cost Planner (`days`, `meals/day`, `budget`, 10 live cuisines, `Use It Before You Lose It` rescues, Actual Pack Purchase Cost vs. Recipe Consumption Cost cards, day-by-day meal schedule, missing pack table, 1-click Shopping List & Store Cart bridges, and saved plan history).
   - `src/StorefrontPanel.tsx`: Top segmented switcher **`Products | My Orders`**, full-width responsive product grid, floating sticky Cart bar, slide-over **Cart & Checkout Drawer** (COD / InstaPay / Wallet + Egyptian addresses), and Orders `"Order received — Add to Pantry"` idempotent sync button.
   - `src/FamilyHubPanel.tsx`: Full AR/EN household size stepper, member ages/birth years, newborns welcome, memorial archiving, per-member & deletable allergens.
   - `src/ShoppingListPanel.tsx`: Full AR/EN conversational voice/text dock, auto-sync toggle, progress bar, WhatsApp/clipboard export, `"Shop in store"` bridge.
@@ -76,7 +78,7 @@
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`301 passed`**.
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`305 passed`**.
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 
