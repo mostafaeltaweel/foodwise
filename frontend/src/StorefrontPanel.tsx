@@ -86,6 +86,7 @@ export function StorefrontPanel({
   const [confirmedOrder, setConfirmedOrder] = useState<OrderOut | null>(null);
   const [orders, setOrders] = useState<OrderOut[]>([]);
   const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
+  const [subBusyItemId, setSubBusyItemId] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -356,6 +357,43 @@ export function StorefrontPanel({
       );
     } finally {
       setSyncingOrderId(null);
+    }
+  };
+
+  const handleDecideSubstitution = async (
+    orderId: string,
+    itemId: string,
+    decision: "approve" | "reject",
+  ) => {
+    if (!token || !householdId) return;
+    setSubBusyItemId(itemId);
+    setOrderNotice(null);
+    setError(null);
+    try {
+      await api.decideSubstitution(householdId, orderId, itemId, decision, token);
+      const freshOrders = await api.orders(householdId, token);
+      setOrders(freshOrders);
+      setOrderNotice({
+        tone: decision === "approve" ? "ok" : "warn",
+        text:
+          decision === "approve"
+            ? lang === "ar"
+              ? "تم اعتماد البديل الآمن وتحديث طلبك."
+              : "Safe substitute approved and added to your order."
+            : lang === "ar"
+              ? "تم رفض البديل وسيستكمل المحضّر باقي الطلب."
+              : "Substitute rejected. The picker will continue with the rest of your order.",
+      });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : lang === "ar"
+            ? "تعذر تسجيل قرارك حاليًا."
+            : "Could not save your substitution decision.",
+      );
+    } finally {
+      setSubBusyItemId(null);
     }
   };
 
@@ -730,6 +768,69 @@ export function StorefrontPanel({
                         .join(" · ")}
                     </p>
                   )}
+
+                  {order.items
+                    .filter((item) => item.substitution_status === "proposed")
+                    .map((item) => {
+                      const diffNum = Number(item.substitution_price_diff_egp ?? "0");
+                      const origName = pickLocalized(lang, item.name_ar, item.name_en);
+                      const subName =
+                        pickLocalized(
+                          lang,
+                          item.proposed_substitute_name_ar,
+                          item.proposed_substitute_name_en,
+                        ) || (lang === "ar" ? "بديل آمن مقترح" : "Proposed safe substitute");
+                      return (
+                        <div
+                          key={`sub-${item.id}`}
+                          className="space-y-2.5 rounded-2xl border border-brand/35 bg-brand-soft/65 p-3.5 text-xs"
+                        >
+                          <div className="space-y-0.5">
+                            <p className="font-extrabold text-brand">
+                              {lang === "ar"
+                                ? "طلب موافقة على بديل آمن"
+                                : "Approval needed for safe substitute"}
+                            </p>
+                            <p className="text-ink">
+                              <strong>{origName}</strong> ← <strong>{subName}</strong>{" "}
+                              {item.proposed_substitute_price_egp && (
+                                <span className="font-bold">
+                                  ({item.proposed_substitute_price_egp} {t.egp} ·{" "}
+                                  <span className={diffNum > 0 ? "text-danger" : "text-safe"}>
+                                    {diffNum >= 0
+                                      ? `+${item.substitution_price_diff_egp}`
+                                      : item.substitution_price_diff_egp}{" "}
+                                    {t.egp}
+                                  </span>
+                                  )
+                                </span>
+                              )}
+                            </p>
+                            {item.substitution_reason && (
+                              <p className="text-muted">{item.substitution_reason}</p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={subBusyItemId === item.id}
+                              onClick={() => void handleDecideSubstitution(order.id, item.id, "approve")}
+                              className="min-h-9 rounded-xl bg-safe px-4 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50"
+                            >
+                              {lang === "ar" ? "موافق على البديل" : "Approve substitute"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={subBusyItemId === item.id}
+                              onClick={() => void handleDecideSubstitution(order.id, item.id, "reject")}
+                              className="min-h-9 rounded-xl border border-danger/35 bg-white px-4 text-xs font-bold text-danger hover:bg-danger-soft disabled:opacity-50"
+                            >
+                              {lang === "ar" ? "رفض البديل" : "Reject substitute"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
 
                   {order.status !== "cancelled" && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">

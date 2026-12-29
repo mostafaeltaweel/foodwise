@@ -884,6 +884,12 @@ class CustomerOrderItemOut(_ReadModel):
     unit_price_egp: Decimal
     item_discount_egp: Decimal
     substitution_status: str
+    proposed_substitute_offer_id: UUID | None = None
+    proposed_substitute_price_egp: Decimal | None = None
+    substitution_price_diff_egp: Decimal | None = None
+    substitution_reason: str | None = None
+    proposed_substitute_name_ar: str | None = None
+    proposed_substitute_name_en: str | None = None
 
 
 class OrderOut(_ReadModel):
@@ -1071,3 +1077,377 @@ class SavedMealPlanSummaryOut(_ReadModel):
     status: str
     created_at: datetime
     items: list[MealPlanItemOut] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Context 3 — Store Operations (/picker), Staff RBAC & Commercial BI (/admin)
+# ---------------------------------------------------------------------------
+StaffRoleTemplate = Literal[
+    "store_admin",
+    "dispatch_manager",
+    "picker_packer",
+    "delivery_driver",
+    "catalog_pricing_manager",
+]
+StaffPermissionKey = Literal[
+    "can_view_costs",
+    "can_edit_prices",
+    "can_manage_staff",
+    "can_cancel_orders",
+    "can_settle_cash",
+]
+WasteReason = Literal[
+    "expired",
+    "damaged_shelf",
+    "returned_perishable",
+    "lost",
+    "theft",
+]
+RefundAdjustmentType = Literal[
+    "partial_refund",
+    "full_cancel",
+    "return_to_stock",
+    "return_to_waste",
+    "price_adjustment",
+]
+MarginStatus = Literal["loss", "low_margin", "healthy"]
+
+
+class StaffPermissionsOut(BaseModel):
+    can_view_costs: bool = False
+    can_edit_prices: bool = False
+    can_manage_staff: bool = False
+    can_cancel_orders: bool = False
+    can_settle_cash: bool = False
+
+
+class StaffMembershipOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    store_name_ar: str | None = None
+    store_name_en: str | None = None
+    user_id: UUID
+    full_name: str = ""
+    role_template: StaffRoleTemplate
+    permissions_override: dict[str, bool] = Field(default_factory=dict)
+    effective_permissions: StaffPermissionsOut
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class StoreBootstrapStatusOut(BaseModel):
+    store_id: UUID
+    has_active_admin: bool
+
+
+class StaffMemberCreate(_StrictInput):
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+    user_id: UUID | None = None
+    role_template: StaffRoleTemplate
+    permissions_override: dict[str, bool] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def require_email_or_user_id(self) -> "StaffMemberCreate":
+        if bool(self.email and self.email.strip()) == (self.user_id is not None):
+            raise ValueError("Provide either email or user_id, not both or neither")
+        return self
+
+
+class StaffMemberUpdate(_StrictInput):
+    role_template: StaffRoleTemplate | None = None
+    permissions_override: dict[str, bool] | None = None
+    is_active: bool | None = None
+
+
+class PickerBatchOut(_ReadModel):
+    id: UUID
+    lot_code: str | None = None
+    on_hand_qty: int
+    expires_at: date | None = None
+    verification_status: str
+    derived_expiry_status: DerivedExpiryStatus
+    days_until_expiry: int | None = None
+
+
+class PickerOrderItemOut(_ReadModel):
+    id: UUID
+    store_offer_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    barcode: str | None = None
+    image_url: str | None = None
+    qty: int
+    picked_qty: int
+    unit_price_egp: Decimal
+    item_discount_egp: Decimal
+    substitution_status: str
+    substituted_from_product_id: UUID | None = None
+    proposed_substitute_offer_id: UUID | None = None
+    proposed_substitute_price_egp: Decimal | None = None
+    substitution_price_diff_egp: Decimal | None = None
+    substitution_reason: str | None = None
+    available_batches: list[PickerBatchOut] = Field(default_factory=list)
+
+
+class PickerOrderOut(_ReadModel):
+    id: UUID
+    order_number: str
+    store_id: UUID
+    household_id: UUID
+    status: OrderStatus
+    payment_method: PaymentMethod
+    gross_sales_egp: Decimal
+    order_discount_egp: Decimal
+    customer_delivery_fee_egp: Decimal
+    payable_total_egp: Decimal
+    district: str | None = None
+    street: str | None = None
+    phone: str | None = None
+    confirmed_at: datetime | None = None
+    picking_started_at: datetime | None = None
+    packed_at: datetime | None = None
+    created_at: datetime
+    items: list[PickerOrderItemOut] = Field(default_factory=list)
+
+
+class PickerAllocateRequest(_StrictInput):
+    scanned_barcode: str = Field(min_length=1, max_length=64)
+    qty_to_pick: int | None = Field(default=None, ge=1, le=500)
+
+
+class SafeSubstituteCandidateOut(_ReadModel):
+    store_offer_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    barcode: str | None = None
+    image_url: str | None = None
+    sell_price_egp: Decimal
+    price_diff_egp: Decimal
+    sellable_qty: int
+    allergen_state: AllergenSafetyState
+
+
+class SubstitutionProposeRequest(_StrictInput):
+    substitute_offer_id: UUID
+    reason: str = Field(default="المنتج الأصلي غير متوفر حاليًا", min_length=2, max_length=240)
+
+
+class SubstitutionDecisionRequest(_StrictInput):
+    decision: Literal["approve", "reject"]
+
+
+class PrepaidConfirmRequest(_StrictInput):
+    external_reference: str | None = Field(default=None, max_length=120)
+
+
+class WasteLogCreate(_StrictInput):
+    store_offer_id: UUID
+    batch_id: UUID | None = None
+    qty: int = Field(gt=0, le=10000)
+    reason: WasteReason
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class WasteLogOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    store_offer_id: UUID
+    product_name_ar: str | None = None
+    product_name_en: str | None = None
+    batch_id: UUID | None = None
+    order_id: UUID | None = None
+    qty: int
+    unit_cost_egp: Decimal
+    total_cost_egp: Decimal
+    reason: WasteReason
+    notes: str | None = None
+    logged_by: UUID
+    logged_at: datetime
+
+
+class ReconciliationReportOut(BaseModel):
+    expired_reservations_released: int = 0
+    released_qty_total: int = 0
+    offer_drift_count: int = 0
+    drifted_offers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DailyProfitRowOut(_ReadModel):
+    day_date: date
+    store_id: UUID
+    recognized_orders_count: int
+    gross_sales_egp: Decimal
+    discounts_egp: Decimal
+    refunds_egp: Decimal
+    net_sales_egp: Decimal
+    cogs_egp: Decimal
+    gross_profit_egp: Decimal
+    shrinkage_egp: Decimal
+    contribution_profit_egp: Decimal
+    prorated_overhead_egp: Decimal
+    operating_profit_egp: Decimal
+
+
+class ForecastTierOut(BaseModel):
+    horizon_days: int
+    low_net_sales_egp: Decimal
+    base_net_sales_egp: Decimal
+    high_net_sales_egp: Decimal
+    low_gross_profit_egp: Decimal
+    base_gross_profit_egp: Decimal
+    high_gross_profit_egp: Decimal
+
+
+class AdminProfitDashboardOut(BaseModel):
+    store_id: UUID
+    days: int
+    recognized_orders_count: int
+    gross_sales_egp: Decimal
+    discounts_egp: Decimal
+    refunds_egp: Decimal
+    net_sales_egp: Decimal
+    cogs_egp: Decimal
+    gross_profit_egp: Decimal
+    shrinkage_egp: Decimal
+    contribution_profit_egp: Decimal
+    prorated_overhead_egp: Decimal
+    operating_profit_egp: Decimal
+    daily_rows: list[DailyProfitRowOut] = Field(default_factory=list)
+    forecast_7d: ForecastTierOut
+    forecast_30d: ForecastTierOut
+
+
+class WhatIfSimulationRequest(_StrictInput):
+    days: int = Field(default=30, ge=7, le=90)
+    price_change_pct: Decimal = Field(default=Decimal("0"), ge=Decimal("-50"), le=Decimal("100"))
+    cost_change_pct: Decimal = Field(default=Decimal("0"), ge=Decimal("-50"), le=Decimal("100"))
+    markdown_recovery_pct: Decimal = Field(default=Decimal("0"), ge=Decimal("0"), le=Decimal("100"))
+
+
+class WhatIfSimulationOut(BaseModel):
+    base_net_sales_egp: Decimal
+    base_cogs_egp: Decimal
+    base_shrinkage_egp: Decimal
+    base_contribution_profit_egp: Decimal
+    projected_net_sales_egp: Decimal
+    projected_cogs_egp: Decimal
+    projected_shrinkage_egp: Decimal
+    projected_contribution_profit_egp: Decimal
+    profit_delta_egp: Decimal
+
+
+class SkuMarginHealthOut(_ReadModel):
+    store_offer_id: UUID
+    store_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    barcode: str | None = None
+    price_egp: Decimal
+    cost_price_egp: Decimal
+    markdown_pct: Decimal
+    min_margin_pct: Decimal | None = None
+    on_hand_qty: int
+    reserved_qty: int
+    sellable_qty: int
+    gross_margin_pct: Decimal | None = None
+    margin_status: MarginStatus
+    is_active: bool
+    last_updated: datetime
+
+
+class StoreOfferAdminUpdate(_StrictInput):
+    price_egp: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    cost_price_egp: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    markdown_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    min_margin_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    is_active: bool | None = None
+
+
+class StoreBatchReceiveCreate(_StrictInput):
+    store_offer_id: UUID
+    lot_code: str | None = Field(default=None, max_length=80)
+    qty: int = Field(gt=0, le=50000)
+    expires_at: date
+    unit_cost_egp: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+
+
+class NearExpiryBatchOut(_ReadModel):
+    batch_id: UUID
+    store_offer_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    lot_code: str | None = None
+    on_hand_qty: int
+    expires_at: date
+    days_until_expiry: int
+    unit_cost_egp: Decimal
+    at_risk_cost_egp: Decimal
+    current_price_egp: Decimal
+    markdown_pct: Decimal
+
+
+class RefundAdjustmentCreate(_StrictInput):
+    order_id: UUID
+    order_item_id: UUID | None = None
+    adjustment_type: RefundAdjustmentType
+    qty: int = Field(default=0, ge=0, le=1000)
+    sales_adjustment_egp: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), max_digits=12, decimal_places=2)
+    is_perishable: bool = False
+    inspection_passed: bool = False
+    reason: str = Field(min_length=2, max_length=300)
+
+
+class RefundAdjustmentOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    order_id: UUID
+    order_number: str | None = None
+    order_item_id: UUID | None = None
+    adjustment_type: RefundAdjustmentType
+    qty: int
+    sales_adjustment_egp: Decimal
+    cogs_reversal_egp: Decimal
+    is_perishable: bool
+    inspection_passed: bool
+    waste_log_id: UUID | None = None
+    reason: str
+    actor_id: UUID
+    created_at: datetime
+
+
+class StoreSettingsOut(_ReadModel):
+    store_id: UUID
+    min_margin_pct: Decimal
+    customer_delivery_fee_egp: Decimal
+    monthly_fixed_overhead_egp: Decimal
+    sla_pick_minutes: int
+    reservation_ttl_minutes: int
+    near_expiry_days: int
+    updated_at: datetime
+
+
+class StoreSettingsUpdate(_StrictInput):
+    min_margin_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    customer_delivery_fee_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    monthly_fixed_overhead_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    sla_pick_minutes: int | None = Field(default=None, gt=0, le=240)
+    reservation_ttl_minutes: int | None = Field(default=None, gt=0, le=120)
+    near_expiry_days: int | None = Field(default=None, ge=0, le=365)
+
+
+class AuditLogOut(_ReadModel):
+    id: UUID
+    store_id: UUID | None = None
+    actor_id: UUID | None = None
+    actor_role: str | None = None
+    action: str
+    entity_type: str
+    entity_id: UUID | None = None
+    before_json: dict[str, Any] | None = None
+    after_json: dict[str, Any] | None = None
+    created_at: datetime

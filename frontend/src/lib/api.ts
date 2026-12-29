@@ -392,6 +392,12 @@ export interface CustomerOrderItemOut {
   unit_price_egp: string;
   item_discount_egp: string;
   substitution_status: string;
+  proposed_substitute_offer_id?: string | null;
+  proposed_substitute_price_egp?: string | null;
+  substitution_price_diff_egp?: string | null;
+  substitution_reason?: string | null;
+  proposed_substitute_name_ar?: string | null;
+  proposed_substitute_name_en?: string | null;
 }
 
 export interface OrderOut {
@@ -688,6 +694,296 @@ export interface InventoryDeductionInput {
 export interface InventoryDeductionResult {
   batch: InventoryBatch;
   consumption_log: ConsumptionLog;
+}
+
+// ---------------------------------------------------------------------------
+// Store Operations (/picker), Staff RBAC & Commercial BI (/admin)
+// ---------------------------------------------------------------------------
+export type StaffRoleTemplate =
+  | "store_admin"
+  | "dispatch_manager"
+  | "picker_packer"
+  | "delivery_driver"
+  | "catalog_pricing_manager";
+
+export type StaffPermissionKey =
+  | "can_view_costs"
+  | "can_edit_prices"
+  | "can_manage_staff"
+  | "can_cancel_orders"
+  | "can_settle_cash";
+
+export type WasteReason =
+  | "expired"
+  | "damaged_shelf"
+  | "returned_perishable"
+  | "lost"
+  | "theft";
+
+export type RefundAdjustmentType =
+  | "partial_refund"
+  | "full_cancel"
+  | "return_to_stock"
+  | "return_to_waste"
+  | "price_adjustment";
+
+export type MarginStatus = "loss" | "low_margin" | "healthy";
+
+export interface StaffPermissions {
+  can_view_costs: boolean;
+  can_edit_prices: boolean;
+  can_manage_staff: boolean;
+  can_cancel_orders: boolean;
+  can_settle_cash: boolean;
+}
+
+export interface StaffMembership {
+  id: string;
+  store_id: string;
+  store_name_ar: string | null;
+  store_name_en: string | null;
+  user_id: string;
+  full_name: string;
+  role_template: StaffRoleTemplate;
+  permissions_override: Partial<Record<StaffPermissionKey, boolean>>;
+  effective_permissions: StaffPermissions;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoreBootstrapStatus {
+  store_id: string;
+  has_active_admin: boolean;
+}
+
+export interface PickerBatch {
+  id: string;
+  lot_code: string | null;
+  on_hand_qty: number;
+  expires_at: string | null;
+  verification_status: string;
+  derived_expiry_status: DerivedExpiryStatus;
+  days_until_expiry: number | null;
+}
+
+export interface PickerOrderItem {
+  id: string;
+  store_offer_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  barcode: string | null;
+  image_url: string | null;
+  qty: number;
+  picked_qty: number;
+  unit_price_egp: string;
+  item_discount_egp: string;
+  substitution_status: string;
+  substituted_from_product_id: string | null;
+  proposed_substitute_offer_id: string | null;
+  proposed_substitute_price_egp: string | null;
+  substitution_price_diff_egp: string | null;
+  substitution_reason: string | null;
+  available_batches: PickerBatch[];
+}
+
+export interface PickerOrder {
+  id: string;
+  order_number: string;
+  store_id: string;
+  household_id: string;
+  status: OrderStatus;
+  payment_method: PaymentMethod;
+  gross_sales_egp: string;
+  order_discount_egp: string;
+  customer_delivery_fee_egp: string;
+  payable_total_egp: string;
+  district: string | null;
+  street: string | null;
+  phone: string | null;
+  confirmed_at: string | null;
+  picking_started_at: string | null;
+  packed_at: string | null;
+  created_at: string;
+  items: PickerOrderItem[];
+}
+
+export interface SafeSubstituteCandidate {
+  store_offer_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  barcode: string | null;
+  image_url: string | null;
+  sell_price_egp: string;
+  price_diff_egp: string;
+  sellable_qty: number;
+  allergen_state: string;
+}
+
+export interface WasteLog {
+  id: string;
+  store_id: string;
+  store_offer_id: string;
+  product_name_ar: string | null;
+  product_name_en: string | null;
+  batch_id: string | null;
+  order_id: string | null;
+  qty: number;
+  unit_cost_egp: string;
+  total_cost_egp: string;
+  reason: WasteReason;
+  notes: string | null;
+  logged_by: string;
+  logged_at: string;
+}
+
+export interface ReconciliationReport {
+  expired_reservations_released: number;
+  released_qty_total: number;
+  offer_drift_count: number;
+  drifted_offers: Array<{
+    store_offer_id: string;
+    name_ar: string;
+    on_hand_qty: number;
+    batch_sum_qty: number;
+  }>;
+}
+
+export interface DailyProfitRow {
+  day_date: string;
+  store_id: string;
+  recognized_orders_count: number;
+  gross_sales_egp: string;
+  discounts_egp: string;
+  refunds_egp: string;
+  net_sales_egp: string;
+  cogs_egp: string;
+  gross_profit_egp: string;
+  shrinkage_egp: string;
+  contribution_profit_egp: string;
+  prorated_overhead_egp: string;
+  operating_profit_egp: string;
+}
+
+export interface ForecastTier {
+  horizon_days: number;
+  low_net_sales_egp: string;
+  base_net_sales_egp: string;
+  high_net_sales_egp: string;
+  low_gross_profit_egp: string;
+  base_gross_profit_egp: string;
+  high_gross_profit_egp: string;
+}
+
+export interface AdminProfitDashboard {
+  store_id: string;
+  days: number;
+  recognized_orders_count: number;
+  gross_sales_egp: string;
+  discounts_egp: string;
+  refunds_egp: string;
+  net_sales_egp: string;
+  cogs_egp: string;
+  gross_profit_egp: string;
+  shrinkage_egp: string;
+  contribution_profit_egp: string;
+  prorated_overhead_egp: string;
+  operating_profit_egp: string;
+  daily_rows: DailyProfitRow[];
+  forecast_7d: ForecastTier;
+  forecast_30d: ForecastTier;
+}
+
+export interface WhatIfSimulation {
+  base_net_sales_egp: string;
+  base_cogs_egp: string;
+  base_shrinkage_egp: string;
+  base_contribution_profit_egp: string;
+  projected_net_sales_egp: string;
+  projected_cogs_egp: string;
+  projected_shrinkage_egp: string;
+  projected_contribution_profit_egp: string;
+  profit_delta_egp: string;
+}
+
+export interface SkuMarginHealth {
+  store_offer_id: string;
+  store_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  barcode: string | null;
+  price_egp: string;
+  cost_price_egp: string;
+  markdown_pct: string;
+  min_margin_pct: string | null;
+  on_hand_qty: number;
+  reserved_qty: number;
+  sellable_qty: number;
+  gross_margin_pct: string | null;
+  margin_status: MarginStatus;
+  is_active: boolean;
+  last_updated: string;
+}
+
+export interface NearExpiryBatch {
+  batch_id: string;
+  store_offer_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  lot_code: string | null;
+  on_hand_qty: number;
+  expires_at: string;
+  days_until_expiry: number;
+  unit_cost_egp: string;
+  at_risk_cost_egp: string;
+  current_price_egp: string;
+  markdown_pct: string;
+}
+
+export interface RefundAdjustment {
+  id: string;
+  store_id: string;
+  order_id: string;
+  order_number: string | null;
+  order_item_id: string | null;
+  adjustment_type: RefundAdjustmentType;
+  qty: number;
+  sales_adjustment_egp: string;
+  cogs_reversal_egp: string;
+  is_perishable: boolean;
+  inspection_passed: boolean;
+  waste_log_id: string | null;
+  reason: string;
+  actor_id: string;
+  created_at: string;
+}
+
+export interface StoreSettings {
+  store_id: string;
+  min_margin_pct: string;
+  customer_delivery_fee_egp: string;
+  monthly_fixed_overhead_egp: string;
+  sla_pick_minutes: number;
+  reservation_ttl_minutes: number;
+  near_expiry_days: number;
+  updated_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  store_id: string | null;
+  actor_id: string | null;
+  actor_role: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  before_json: Record<string, unknown> | null;
+  after_json: Record<string, unknown> | null;
+  created_at: string;
 }
 
 export class ApiError extends Error {
@@ -1061,6 +1357,290 @@ export const api = {
     request<MealPlanGenerateResult>(
       `/api/v1/households/${encodeURIComponent(householdId)}/meal-plans/${encodeURIComponent(planId)}/shopping-items/${encodeURIComponent(shoppingItemId)}`,
       { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  myStaffMemberships: (token: string) =>
+    request<StaffMembership[]>("/api/v1/staff/me", {}, token),
+  storeBootstrapStatus: (storeId: string) =>
+    request<StoreBootstrapStatus>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/bootstrap-status`,
+    ),
+  bootstrapFounder: (storeId: string, token: string) =>
+    request<StaffMembership>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/staff/bootstrap-founder`,
+      { method: "POST" },
+      token,
+    ),
+  pickerOrders: (storeId: string, token: string, status?: OrderStatus | "") =>
+    request<PickerOrder[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/picker/orders${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      {},
+      token,
+    ),
+  confirmPrepaidOrder: (
+    storeId: string,
+    orderId: string,
+    external_reference: string | null,
+    token: string,
+  ) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/confirm-prepaid`,
+      { method: "POST", body: JSON.stringify({ external_reference }) },
+      token,
+    ),
+  startOrderPicking: (storeId: string, orderId: string, token: string) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/start-picking`,
+      { method: "POST" },
+      token,
+    ),
+  allocateOrderItem: (
+    storeId: string,
+    orderId: string,
+    itemId: string,
+    payload: { scanned_barcode: string; qty_to_pick?: number | null },
+    token: string,
+  ) =>
+    request<{
+      order_item_id: string;
+      picked_qty: number;
+      weighted_unit_cost_egp: string;
+      allocations_count: number;
+    }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/allocate`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  packOrder: (storeId: string, orderId: string, token: string) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/pack`,
+      { method: "POST" },
+      token,
+    ),
+  safeSubstitutes: (
+    storeId: string,
+    orderId: string,
+    itemId: string,
+    token: string,
+  ) =>
+    request<SafeSubstituteCandidate[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/safe-substitutes`,
+      {},
+      token,
+    ),
+  proposeSubstitution: (
+    storeId: string,
+    orderId: string,
+    itemId: string,
+    payload: { substitute_offer_id: string; reason: string },
+    token: string,
+  ) =>
+    request<{
+      order_item_id: string;
+      substitution_status: string;
+      price_diff_egp: string;
+    }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/propose-substitution`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  decideSubstitution: (
+    householdId: string,
+    orderId: string,
+    itemId: string,
+    decision: "approve" | "reject",
+    token: string,
+  ) =>
+    request<{
+      order_item_id: string;
+      substitution_status: string;
+      new_order_item_id?: string;
+    }>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/substitution-decision`,
+      { method: "POST", body: JSON.stringify({ decision }) },
+      token,
+    ),
+  storeWasteLogs: (storeId: string, token: string, limit = 50) =>
+    request<WasteLog[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/waste?limit=${limit}`,
+      {},
+      token,
+    ),
+  logStoreWaste: (
+    storeId: string,
+    payload: {
+      store_offer_id: string;
+      batch_id?: string | null;
+      qty: number;
+      reason: WasteReason;
+      notes?: string | null;
+    },
+    token: string,
+  ) =>
+    request<WasteLog>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/waste`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  reconcileStore: (storeId: string, token: string) =>
+    request<ReconciliationReport>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/reconcile`,
+      { method: "POST" },
+      token,
+    ),
+  adminStaff: (storeId: string, token: string) =>
+    request<StaffMembership[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/staff`,
+      {},
+      token,
+    ),
+  addAdminStaff: (
+    storeId: string,
+    payload: {
+      email: string;
+      role_template: StaffRoleTemplate;
+      permissions_override: Partial<Record<StaffPermissionKey, boolean>>;
+    },
+    token: string,
+  ) =>
+    request<StaffMembership>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/staff`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminStaff: (
+    storeId: string,
+    membershipId: string,
+    payload: {
+      role_template?: StaffRoleTemplate;
+      permissions_override?: Partial<Record<StaffPermissionKey, boolean>>;
+      is_active?: boolean;
+    },
+    token: string,
+  ) =>
+    request<StaffMembership>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/staff/${encodeURIComponent(membershipId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminPnl: (storeId: string, days: number, token: string) =>
+    request<AdminProfitDashboard>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/pnl?days=${days}`,
+      {},
+      token,
+    ),
+  adminWhatIf: (
+    storeId: string,
+    payload: {
+      days: number;
+      price_change_pct: string;
+      cost_change_pct: string;
+      markdown_recovery_pct: string;
+    },
+    token: string,
+  ) =>
+    request<WhatIfSimulation>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/what-if`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminMargins: (storeId: string, token: string) =>
+    request<SkuMarginHealth[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/margins`,
+      {},
+      token,
+    ),
+  updateAdminOffer: (
+    storeId: string,
+    offerId: string,
+    payload: {
+      price_egp?: string;
+      cost_price_egp?: string;
+      markdown_pct?: string;
+      min_margin_pct?: string;
+      is_active?: boolean;
+    },
+    token: string,
+  ) =>
+    request<{ store_offer_id: string; updated: boolean }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers/${encodeURIComponent(offerId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  receiveAdminBatch: (
+    storeId: string,
+    payload: {
+      store_offer_id: string;
+      lot_code?: string | null;
+      qty: number;
+      expires_at: string;
+      unit_cost_egp: string;
+    },
+    token: string,
+  ) =>
+    request<{ batch_id: string; qty: number }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/batches`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminNearExpiry: (storeId: string, horizonDays: number, token: string) =>
+    request<NearExpiryBatch[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/near-expiry?horizon_days=${horizonDays}`,
+      {},
+      token,
+    ),
+  adminRefunds: (storeId: string, token: string, limit = 50) =>
+    request<RefundAdjustment[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/refunds?limit=${limit}`,
+      {},
+      token,
+    ),
+  recordAdminRefund: (
+    storeId: string,
+    payload: {
+      order_id: string;
+      order_item_id?: string | null;
+      adjustment_type: RefundAdjustmentType;
+      qty: number;
+      sales_adjustment_egp: string;
+      is_perishable: boolean;
+      inspection_passed: boolean;
+      reason: string;
+    },
+    token: string,
+  ) =>
+    request<RefundAdjustment>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/refunds`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminSettings: (storeId: string, token: string) =>
+    request<StoreSettings>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/settings`,
+      {},
+      token,
+    ),
+  updateAdminSettings: (
+    storeId: string,
+    payload: Partial<{
+      min_margin_pct: string;
+      customer_delivery_fee_egp: string;
+      monthly_fixed_overhead_egp: string;
+      sla_pick_minutes: number;
+      reservation_ttl_minutes: number;
+      near_expiry_days: number;
+    }>,
+    token: string,
+  ) =>
+    request<StoreSettings>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/settings`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminAuditLogs: (storeId: string, token: string, limit = 80) =>
+    request<AuditLogEntry[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/audit-logs?limit=${limit}`,
+      {},
       token,
     ),
 };

@@ -22,6 +22,7 @@ RlsRole = Literal["authenticated", "anon"]
 ALLOWED_RLS_ROLES: frozenset[str] = frozenset({"authenticated", "anon"})
 _RESERVED_JWT_CLAIMS: frozenset[str] = frozenset({"sub", "role"})
 BACKEND_WRITE_ROLE = "foodwise_backend"
+OPS_WRITE_ROLE = "foodwise_ops"
 
 _pool: ConnectionPool | None = None
 
@@ -137,6 +138,38 @@ def backend_write_transaction(
         with conn.transaction():
             conn.execute(
                 sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(BACKEND_WRITE_ROLE))
+            )
+            conn.execute(
+                "SELECT "
+                "set_config('request.jwt.claims', %s, true), "
+                "set_config('request.jwt.claim.sub', %s, true), "
+                "set_config('request.jwt.claim.role', %s, true)",
+                (claims_json, sub_claim, "authenticated"),
+            )
+            yield conn
+
+
+@contextmanager
+def ops_write_transaction(
+    *,
+    user_id: UUID,
+    pool: ConnectionPool | None = None,
+) -> Iterator[psycopg.Connection[dict[str, Any]]]:
+    """Open a transaction as the restricted store-ops writer (`foodwise_ops`).
+
+    Enforces PostgreSQL RLS scoped to the verified caller's `auth.uid()` so
+    picker/admin/substitution mutations never bypass store tenancy or RBAC.
+    """
+    claims_json, sub_claim = _build_rls_claims(
+        user_id=user_id,
+        role="authenticated",
+    )
+    active_pool = pool or get_pool()
+
+    with active_pool.connection() as conn:
+        with conn.transaction():
+            conn.execute(
+                sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(OPS_WRITE_ROLE))
             )
             conn.execute(
                 "SELECT "

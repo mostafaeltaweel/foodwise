@@ -594,9 +594,17 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
             oi.picked_qty,
             oi.unit_price_egp,
             oi.item_discount_egp,
-            oi.substitution_status
+            oi.substitution_status,
+            oi.proposed_substitute_offer_id,
+            oi.proposed_substitute_price_egp,
+            oi.substitution_price_diff_egp,
+            oi.substitution_reason,
+            sp.name_ar AS proposed_substitute_name_ar,
+            sp.name_en AS proposed_substitute_name_en
         FROM public.v_customer_order_items oi
         JOIN public.products p ON p.id = oi.product_id
+        LEFT JOIN public.v_public_store_offers so ON so.store_offer_id = oi.proposed_substitute_offer_id
+        LEFT JOIN public.products sp ON sp.id = so.product_id
         WHERE oi.order_id = ANY(%s)
         ORDER BY oi.id ASC
         """,
@@ -618,6 +626,20 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
                 unit_price_egp=Decimal(str(row["unit_price_egp"])).quantize(_QUANT),
                 item_discount_egp=Decimal(str(row["item_discount_egp"])).quantize(_QUANT),
                 substitution_status=row["substitution_status"],
+                proposed_substitute_offer_id=row.get("proposed_substitute_offer_id"),
+                proposed_substitute_price_egp=(
+                    Decimal(str(row["proposed_substitute_price_egp"])).quantize(_QUANT)
+                    if row.get("proposed_substitute_price_egp") is not None
+                    else None
+                ),
+                substitution_price_diff_egp=(
+                    Decimal(str(row["substitution_price_diff_egp"])).quantize(_QUANT)
+                    if row.get("substitution_price_diff_egp") is not None
+                    else None
+                ),
+                substitution_reason=row.get("substitution_reason"),
+                proposed_substitute_name_ar=row.get("proposed_substitute_name_ar"),
+                proposed_substitute_name_en=row.get("proposed_substitute_name_en"),
             )
         )
 

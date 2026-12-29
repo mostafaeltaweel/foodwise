@@ -188,7 +188,7 @@ def _extract_category(product_data: Mapping[str, Any]) -> str:
     return "uncategorized"
 
 
-def _barcode_candidates(barcode: str) -> list[str]:
+def barcode_lookup_variants(barcode: str) -> list[str]:
     """Return canonical equivalent EAN/UPC/GTIN forms (exact match first)."""
     candidates = [barcode]
     if len(barcode) == 12:
@@ -201,6 +201,9 @@ def _barcode_candidates(barcode: str) -> list[str]:
         if ean13.startswith("0"):
             candidates.append(ean13[1:])
     return candidates
+
+
+_barcode_candidates = barcode_lookup_variants
 
 
 def lookup_barcode_in_db(

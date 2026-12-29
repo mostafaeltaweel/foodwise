@@ -18,14 +18,18 @@ import {
   type PreparationState,
   type Product,
   type ProductPrice,
+  type PublicStore,
   type RecipeHit,
   type RecipeSearchResult,
+  type StaffMembership,
   type StorageLocation,
   type TargetScope,
   type UserProfile,
 } from "./lib/api";
+import { AdminPortal } from "./AdminPortal";
 import { FamilyHubPanel } from "./FamilyHubPanel";
 import { MealPlannerPanel } from "./MealPlannerPanel";
+import { PickerPortal } from "./PickerPortal";
 import { StorefrontPanel, type StorefrontView } from "./StorefrontPanel";
 import {
   ALLERGEN_LABELS_BY_LANG,
@@ -4029,11 +4033,57 @@ function InventoryPanel({
   );
 }
 
+type PortalPath = "/" | "/picker" | "/admin";
+
+function readPortalPath(): PortalPath {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/picker") return "/picker";
+  if (path === "/admin") return "/admin";
+  return "/";
+}
+
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => loadStoredLang());
   const t = COPY[lang];
   const warm = useBackendWarmup();
+  const [portalPath, setPortalPath] = useState<PortalPath>(() => readPortalPath());
+  const [stores, setStores] = useState<PublicStore[]>([]);
+  const [staffMemberships, setStaffMemberships] = useState<StaffMembership[]>([]);
+  const [hasActiveAdmin, setHasActiveAdmin] = useState<boolean | null>(null);
   const [tab, setTab] = useState<Tab>("copilot");
+  const navigatePortal = useCallback((nextPath: PortalPath) => {
+    setPortalPath(nextPath);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, "", nextPath);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+  useEffect(() => {
+    const onPopState = () => setPortalPath(readPortalPath());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .stores()
+      .then((list) => {
+        if (cancelled) return;
+        setStores(list);
+        if (list[0]) {
+          api
+            .storeBootstrapStatus(list[0].id)
+            .then((st) => {
+              if (!cancelled) setHasActiveAdmin(st.has_active_admin);
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
   const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
@@ -4363,8 +4413,18 @@ export default function App() {
       setMealTargetScope("whole_household");
       setSelectedMealMemberIds([]);
       setReactionState(loadGuestReactions());
+      setStaffMemberships([]);
       return;
     }
+
+    api
+      .myStaffMemberships(token)
+      .then((list) => {
+        if (!cancelled) setStaffMemberships(list);
+      })
+      .catch(() => {
+        if (!cancelled) setStaffMemberships([]);
+      });
 
     api
       .profile(token)
@@ -4661,6 +4721,46 @@ export default function App() {
     }
   }, [lang, token]);
 
+  if (portalPath === "/picker") {
+    return (
+      <PickerPortal
+        lang={lang}
+        token={token}
+        stores={stores}
+        memberships={staffMemberships}
+        hasActiveAdmin={hasActiveAdmin}
+        onToggleLang={toggleLang}
+        onNavigate={navigatePortal}
+        onOpenAccount={() => {
+          navigatePortal("/");
+          setTab("account");
+        }}
+      />
+    );
+  }
+
+  if (portalPath === "/admin") {
+    return (
+      <AdminPortal
+        lang={lang}
+        token={token}
+        stores={stores}
+        memberships={staffMemberships}
+        hasActiveAdmin={hasActiveAdmin}
+        onBootstrapCompleted={(membership) => {
+          setStaffMemberships((prev) => [...prev.filter((m) => m.id !== membership.id), membership]);
+          setHasActiveAdmin(true);
+        }}
+        onToggleLang={toggleLang}
+        onNavigate={navigatePortal}
+        onOpenAccount={() => {
+          navigatePortal("/");
+          setTab("account");
+        }}
+      />
+    );
+  }
+
   const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
     { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: t.navCopilot },
     { key: "plan", icon: <ChefHatIcon className="h-4.5 w-4.5" />, label: t.navPlan },
@@ -4769,6 +4869,30 @@ export default function App() {
         })}
       </nav>
 
+      {staffMemberships.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-ink/15 bg-white px-4 py-2 text-xs shadow-xs">
+          <span className="font-bold text-ink">
+            {lang === "en" ? "Store Staff Access" : "بوابات تشغيل وإدارة المتجر"}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigatePortal("/picker")}
+              className="min-h-8 rounded-lg bg-safe-soft px-3 font-bold text-safe hover:bg-safe hover:text-white"
+            >
+              {lang === "en" ? "Picker Queue" : "التحضير /picker"}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigatePortal("/admin")}
+              className="min-h-8 rounded-lg bg-brand-soft px-3 font-bold text-brand hover:bg-brand hover:text-white"
+            >
+              {lang === "en" ? "Admin BI" : "الإدارة /admin"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {warm === "warming" && <Banner tone="warn">{t.serverWarming}</Banner>}
       {warm === "down" && <Banner tone="danger">{t.serverDown}</Banner>}
       {token && householdLoadState === "loading" && <Banner tone="warn">{t.householdLoading}</Banner>}
@@ -4828,6 +4952,46 @@ export default function App() {
                 setAuthBanner({ tone: "ok", text: message });
               }}
             />
+
+            {token && (staffMemberships.length > 0 || hasActiveAdmin === false) && (
+              <section className="fw-card mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 border-brand/25 p-5 sm:px-8">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-ink text-white">
+                    <ShieldCheckIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-ink">
+                      {lang === "en" ? "Store Operations & Admin BI" : "إدارة المتجر والتشغيل"}
+                    </h2>
+                    <p className="text-xs text-muted">
+                      {hasActiveAdmin === false
+                        ? lang === "en"
+                          ? "Activate founding Store Admin access to manage pricing, staff, and P&L."
+                          : "فعّل صلاحية مدير المتجر المؤسس لإدارة الأسعار والطلبات والأرباح."
+                        : lang === "en"
+                          ? "Open the Picker fulfillment queue or Admin BI dashboard."
+                          : "انتقل لبوابة التحضير أو لوحة الأرباح والموظفين."}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigatePortal("/picker")}
+                    className="min-h-10 rounded-xl border border-safe/35 bg-safe-soft px-4 text-xs font-bold text-safe hover:bg-safe hover:text-white"
+                  >
+                    {lang === "en" ? "Picker" : "التحضير"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePortal("/admin")}
+                    className="min-h-10 rounded-xl bg-ink px-4 text-xs font-bold text-white hover:opacity-90"
+                  >
+                    {lang === "en" ? "Admin BI" : "لوحة الإدارة"}
+                  </button>
+                </div>
+              </section>
+            )}
 
             {token && householdId && (
               <section className="fw-card mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 p-5 sm:px-8">

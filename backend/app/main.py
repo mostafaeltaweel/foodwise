@@ -21,6 +21,8 @@ from app import db
 from app.auth import AuthenticatedUser, get_current_user
 from app.config import Settings, get_settings
 from app.schemas import (
+    AdminProfitDashboardOut,
+    AuditLogOut,
     BarcodeLookupResponse,
     CartItemUpsert,
     CartOut,
@@ -51,8 +53,12 @@ from app.schemas import (
     MealPlanItemUpdateRequest,
     MealPlanShoppingItemPriceUpdate,
     MealPlanUpdateRequest,
+    NearExpiryBatchOut,
     OrderInventorySyncOut,
     OrderOut,
+    PickerAllocateRequest,
+    PickerOrderOut,
+    PrepaidConfirmRequest,
     ProductPriceCreate,
     ProductPriceOut,
     ProfileOut,
@@ -63,11 +69,30 @@ from app.schemas import (
     RecipeInteractionSummaryOut,
     RecipeSearchRequest,
     RecipeSearchResponse,
+    ReconciliationReportOut,
+    RefundAdjustmentCreate,
+    RefundAdjustmentOut,
+    SafeSubstituteCandidateOut,
     SavedMealPlanSummaryOut,
+    SkuMarginHealthOut,
+    StaffMemberCreate,
+    StaffMembershipOut,
+    StaffMemberUpdate,
+    StoreBatchReceiveCreate,
+    StoreBootstrapStatusOut,
     StoreInventoryReservationOut,
+    StoreOfferAdminUpdate,
+    StoreSettingsOut,
+    StoreSettingsUpdate,
     StorefrontOfferOut,
+    SubstitutionDecisionRequest,
+    SubstitutionProposeRequest,
     VoiceTranscribeRequest,
     VoiceTranscribeResponse,
+    WasteLogCreate,
+    WasteLogOut,
+    WhatIfSimulationOut,
+    WhatIfSimulationRequest,
 )
 from app.services.barcode import (
     fetch_open_food_facts,
@@ -167,6 +192,41 @@ from app.services.voice import (
     VoiceValidationError,
     transcribe_arabic_audio,
 )
+from app.services.store_ops import (
+    StoreOpsError,
+    StoreOpsForbiddenError,
+    StoreOpsNotFoundError,
+    complete_order_packing,
+    confirm_prepaid_order,
+    find_safe_substitutes,
+    list_my_staff_memberships,
+    list_store_picker_queue,
+    log_store_waste,
+    propose_item_substitution,
+    respond_to_substitution,
+    run_inventory_reconciliation,
+    start_order_picking,
+    verify_and_allocate_item_fefo,
+)
+from app.services.admin_bi import (
+    add_store_staff,
+    bootstrap_founding_store_admin,
+    compute_what_if_projection,
+    get_admin_profit_dashboard,
+    get_store_bootstrap_status,
+    get_store_settings,
+    list_near_expiry_action_center,
+    list_refund_adjustments,
+    list_sku_margin_health,
+    list_store_audit_logs,
+    list_store_staff,
+    list_store_waste_logs,
+    record_refund_adjustment,
+    receive_store_batch,
+    update_store_offer_pricing,
+    update_store_settings,
+    update_store_staff,
+)
 
 recipe_search_limiter = SlidingWindowRateLimiter(max_requests=30)
 storefront_limiter = SlidingWindowRateLimiter(max_requests=120)
@@ -257,6 +317,23 @@ def _register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(CommerceError)
     def handle_commerce_error(_: Request, exc: CommerceError) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+
+    @app.exception_handler(StoreOpsNotFoundError)
+    def handle_store_ops_not_found(_: Request, exc: StoreOpsNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(StoreOpsForbiddenError)
+    def handle_store_ops_forbidden(_: Request, exc: StoreOpsForbiddenError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+    @app.exception_handler(StoreOpsError)
+    def handle_store_ops_error(_: Request, exc: StoreOpsError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+
+    @app.exception_handler(psycopg.errors.RaiseException)
+    def handle_db_raise_exception(_: Request, exc: psycopg.errors.RaiseException) -> JSONResponse:
+        first_line = str(exc).splitlines()[0].strip() if str(exc) else "Operation blocked by policy"
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": first_line})
 
     @app.exception_handler(RateLimitExceededError)
     def handle_rate_limit(_: Request, exc: RateLimitExceededError) -> JSONResponse:
@@ -1396,6 +1473,530 @@ def create_app(
             transcript=result.transcript,
             model_used=result.model_used,
         )
+
+    # ------------------------------------------------------------------
+    # Store Operations (/picker), Staff RBAC & Commercial BI (/admin)
+    # ------------------------------------------------------------------
+
+    @app.get(
+        "/api/v1/staff/me",
+        response_model=list[StaffMembershipOut],
+        tags=["store_ops"],
+    )
+    def get_my_staff_memberships(
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StaffMembershipOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_my_staff_memberships(conn, user.id)
+
+    @app.get(
+        "/api/v1/stores/{store_id}/bootstrap-status",
+        response_model=StoreBootstrapStatusOut,
+        tags=["admin_bi"],
+    )
+    def get_bootstrap_status(
+        store_id: UUID,
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreBootstrapStatusOut:
+        with db.db_transaction(pool=pool) as conn:
+            return get_store_bootstrap_status(conn, store_id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/staff/bootstrap-founder",
+        response_model=StaffMembershipOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_bootstrap_founder(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StaffMembershipOut:
+        with db.db_transaction(pool=pool) as conn:
+            return bootstrap_founding_store_admin(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/picker/orders",
+        response_model=list[PickerOrderOut],
+        tags=["store_ops"],
+    )
+    def get_picker_orders(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        order_status: Annotated[str | None, Query(alias="status", max_length=32)] = None,
+    ) -> list[PickerOrderOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_store_picker_queue(
+                conn,
+                store_id,
+                actor_user_id=user.id,
+                status_filter=order_status,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/orders/{order_id}/confirm-prepaid",
+        tags=["store_ops"],
+    )
+    def post_confirm_prepaid(
+        store_id: UUID,
+        order_id: UUID,
+        payload: PrepaidConfirmRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return confirm_prepaid_order(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                external_reference=payload.external_reference,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/orders/{order_id}/start-picking",
+        tags=["store_ops"],
+    )
+    def post_start_picking(
+        store_id: UUID,
+        order_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return start_order_picking(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/orders/{order_id}/items/{item_id}/allocate",
+        tags=["store_ops"],
+    )
+    def post_allocate_item(
+        store_id: UUID,
+        order_id: UUID,
+        item_id: UUID,
+        payload: PickerAllocateRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return verify_and_allocate_item_fefo(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                order_item_id=item_id,
+                scanned_barcode=payload.scanned_barcode,
+                qty_to_pick=payload.qty_to_pick,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/orders/{order_id}/pack",
+        tags=["store_ops"],
+    )
+    def post_pack_order(
+        store_id: UUID,
+        order_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return complete_order_packing(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/orders/{order_id}/items/{item_id}/safe-substitutes",
+        response_model=list[SafeSubstituteCandidateOut],
+        tags=["store_ops"],
+    )
+    def get_safe_substitutes(
+        store_id: UUID,
+        order_id: UUID,
+        item_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[SafeSubstituteCandidateOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return find_safe_substitutes(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                order_item_id=item_id,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/orders/{order_id}/items/{item_id}/propose-substitution",
+        tags=["store_ops"],
+    )
+    def post_propose_substitution(
+        store_id: UUID,
+        order_id: UUID,
+        item_id: UUID,
+        payload: SubstitutionProposeRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return propose_item_substitution(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                order_item_id=item_id,
+                payload=payload,
+            )
+
+    @app.post(
+        "/api/v1/households/{household_id}/orders/{order_id}/items/{item_id}/substitution-decision",
+        tags=["commerce"],
+    )
+    def post_substitution_decision(
+        household_id: UUID,
+        order_id: UUID,
+        item_id: UUID,
+        payload: SubstitutionDecisionRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return respond_to_substitution(
+                conn,
+                household_id=household_id,
+                customer_user_id=user.id,
+                order_id=order_id,
+                order_item_id=item_id,
+                decision=payload.decision,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/waste",
+        response_model=list[WasteLogOut],
+        tags=["store_ops"],
+    )
+    def get_store_waste(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[WasteLogOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_store_waste_logs(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                limit=limit,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/waste",
+        response_model=WasteLogOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["store_ops"],
+    )
+    def post_store_waste(
+        store_id: UUID,
+        payload: WasteLogCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> WasteLogOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return log_store_waste(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/reconcile",
+        response_model=ReconciliationReportOut,
+        tags=["store_ops"],
+    )
+    def post_store_reconcile(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> ReconciliationReportOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return run_inventory_reconciliation(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/staff",
+        response_model=list[StaffMembershipOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_staff(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StaffMembershipOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_store_staff(conn, store_id=store_id, actor_user_id=user.id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/staff",
+        response_model=StaffMembershipOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_staff(
+        store_id: UUID,
+        payload: StaffMemberCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StaffMembershipOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return add_store_staff(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/staff/{membership_id}",
+        response_model=StaffMembershipOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_staff(
+        store_id: UUID,
+        membership_id: UUID,
+        payload: StaffMemberUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StaffMembershipOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_store_staff(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                membership_id=membership_id,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/pnl",
+        response_model=AdminProfitDashboardOut,
+        tags=["admin_bi"],
+    )
+    def get_admin_pnl(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        days: Annotated[int, Query(ge=7, le=90)] = 30,
+    ) -> AdminProfitDashboardOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return get_admin_profit_dashboard(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                days=days,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/what-if",
+        response_model=WhatIfSimulationOut,
+        tags=["admin_bi"],
+    )
+    def post_admin_what_if(
+        store_id: UUID,
+        payload: WhatIfSimulationRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> WhatIfSimulationOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            pnl = get_admin_profit_dashboard(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                days=payload.days,
+            )
+        return compute_what_if_projection(
+            base_net_sales_egp=pnl.net_sales_egp,
+            base_cogs_egp=pnl.cogs_egp,
+            base_shrinkage_egp=pnl.shrinkage_egp,
+            payload=payload,
+        )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/margins",
+        response_model=list[SkuMarginHealthOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_margins(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[SkuMarginHealthOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_sku_margin_health(conn, store_id=store_id, actor_user_id=user.id)
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/offers/{offer_id}",
+        tags=["admin_bi"],
+    )
+    def patch_admin_offer(
+        store_id: UUID,
+        offer_id: UUID,
+        payload: StoreOfferAdminUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_store_offer_pricing(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                offer_id=offer_id,
+                payload=payload,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/batches",
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_batch(
+        store_id: UUID,
+        payload: StoreBatchReceiveCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return receive_store_batch(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/near-expiry",
+        response_model=list[NearExpiryBatchOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_near_expiry(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        horizon_days: Annotated[int, Query(ge=1, le=180)] = 14,
+    ) -> list[NearExpiryBatchOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_near_expiry_action_center(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                horizon_days=horizon_days,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/refunds",
+        response_model=list[RefundAdjustmentOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_refunds(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> list[RefundAdjustmentOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_refund_adjustments(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                limit=limit,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/refunds",
+        response_model=RefundAdjustmentOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_refund(
+        store_id: UUID,
+        payload: RefundAdjustmentCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> RefundAdjustmentOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return record_refund_adjustment(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/settings",
+        response_model=StoreSettingsOut,
+        tags=["admin_bi"],
+    )
+    def get_admin_settings(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreSettingsOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return get_store_settings(conn, store_id=store_id, actor_user_id=user.id)
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/settings",
+        response_model=StoreSettingsOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_settings(
+        store_id: UUID,
+        payload: StoreSettingsUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreSettingsOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_store_settings(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/audit-logs",
+        response_model=list[AuditLogOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_audit_logs(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 80,
+    ) -> list[AuditLogOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_store_audit_logs(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                limit=limit,
+            )
 
     return app
 

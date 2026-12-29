@@ -1,7 +1,7 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
-- **Last Updated:** `2026-12-28`
-- **Current Milestone:** **Phase 3C Customizable Meal Planner, Market Price Book, Custom Pantry, 388/388 Arabic Ingredients, Universal Voice & Barcode Camera Fix** — Bilingual (`AR / EN`, `RTL ↔ LTR`) Customer App with strict login gates, customizable Lean `LangGraph` Meal Planner (`خطتي / Meal Plan`) with editable real-market pack prices & household price book (`household_ingredient_prices`), full meal CRUD + allergy-safe swap picker, **388/388** Egyptian-Arabic localized ingredients (`114` `arz` aliases) + Arabic-normalized search, free-form fail-closed custom pantry items (`custom-pantry-*` sentinels), inline voice mic in every search bar, serialized Barcode camera transition lock, and **`50/50`** RLS tables on Supabase.
+- **Last Updated:** `2026-12-29`
+- **Current Milestone:** **Phase 3D Store Operations (`/picker`) & Admin BI / Staff RBAC (`/admin`) Portals** — Bilingual (`AR / EN`, `RTL ↔ LTR`) Unified React PWA routing `/`, `/picker`, and `/admin` over Supabase **`0003f_store_ops_and_admin_bi.sql`** (`foodwise_ops` non-`BYPASSRLS` role, `50/50` RLS tables), Founding Store Admin 1-click bootstrap, Picker barcode verification + split-batch FEFO allocation + 5-step allergen-safe customer-approved substitutions, waste logs, inventory reconciliation, append-only `refund_adjustment_ledger`, 6-state no-double-counting commercial P&L BI, deterministic 7/30d forecast, What-If simulator, near-expiry markdowns, Staff RBAC No-Escalation, and immutable audit trail.
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 10 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 11 Files / 13 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -33,6 +33,7 @@
 | `0003c_public_stores_view.sql` | `app_private.fn_public_delivery_fee(uuid)` + `public.v_public_stores` (`security_invoker = true`) exposing active store metadata & delivery fee without exposing internal `store_settings`. |
 | `0003d_order_inventory_sync.sql` | Append-only `public.order_inventory_syncs` ledger (`SELECT`/`INSERT` RLS for household members) keeping `public.orders` strictly immutable. |
 | `0003e_custom_pantry_and_market_prices.sql` | Adds `user_inventory.custom_item_name` + 3 inactive allergen-unclassified `custom-pantry-*` sentinels (`v_user_inventory_status` recreated `security_invoker`), RLS-protected `public.household_ingredient_prices` market price book, `shopping_list_items.pricing_source`/`pack_size_value`, and allows active household members to edit existing household meal plans. |
+| `0003f_store_ops_and_admin_bi.sql` | Applied as 3 cohesive migrations (`core`, `functions`, `rls_grants`): dedicated `foodwise_ops` non-login/non-`BYPASSRLS` role, substitution proposal columns + `v_customer_order_items` (`security_invoker`), customer-approved substitution append support in triggers, `fn_authorized_daily_profit` (6-state P&L) + `v_daily_profit_summary` (`security_invoker`), `fn_find_profile_id_by_email` (`can_manage_staff` gated), `fn_is_any_active_store_staff`, and scoped `foodwise_ops` RLS policies. |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.
@@ -53,13 +54,15 @@
 | File | Key Exports & Responsibilities |
 | :--- | :--- |
 | `backend/app/config.py` | `Settings` (`cors_origins`, `usda_fdc_api_key`, `SecretStr` credentials), `get_settings` |
-| `backend/app/db.py` | `init_pool` (`prepare_threshold=None`), `db_transaction`, `rls_transaction`, `backend_write_transaction` (`SET LOCAL ROLE foodwise_backend`), `ping_db` |
+| `backend/app/db.py` | `init_pool` (`prepare_threshold=None`), `db_transaction`, `rls_transaction`, `backend_write_transaction` (`SET LOCAL ROLE foodwise_backend`), `ops_write_transaction` (`SET LOCAL ROLE foodwise_ops`), `ping_db` |
 | `backend/app/auth.py` | `AuthenticatedUser`, `verify_supabase_token`, `get_current_user`, `get_optional_user` |
-| `backend/app/schemas.py` | Strict Pydantic v2 `Decimal` contracts including `InventoryBatchOut` (`ingredient_name_ar`/`en`), `OrderOut` (`inventory_synced`), `OrderInventorySyncOut`, `PublicStoreOut`, `CartOut`, `CustomerAddressOut`, `HouseholdMemberProfileOut` |
-| `backend/app/main.py` | `/health`, `GET /api/v1/stores`, `GET /stores/{id}/categories`, `GET /stores/{id}/offers`, `GET/POST/DELETE /addresses`, `GET/PUT/DELETE /cart...`, `POST /checkout`, `GET /orders`, `POST /orders/{order_id}/sync-inventory`, **`POST /households/{id}/meal-plans/generate`**, **`GET /households/{id}/meal-plans`**, `GET /products/barcode/{ean}`, `GET/PATCH /profile`, `GET/POST/PATCH /households`, `/member-profiles`, `GET/POST/DELETE /dietary-constraints`, `/recipe-interactions`, `/inventory`, `/inventory/deduct`, `POST /prices`, `POST /recipes/search` (`top_k <= 200`), `POST /copilot/ask` (strictly requires JWT `401`), `POST /voice/transcribe` |
+| `backend/app/schemas.py` | Strict Pydantic v2 `Decimal` contracts across Customer, Household, Meal Planner, Storefront, Store Ops (`/picker`), Staff RBAC, Waste, Refunds, Margin Health & Commercial BI (`/admin`) |
+| `backend/app/main.py` | All Customer, Pantry, Recipes, Copilot (`401` gated), Voice, Meal Planner CRUD, Storefront & Checkout endpoints + 27 new `/staff`, `/picker`, `/substitution-decision`, `/waste`, `/reconcile`, and `/admin` endpoints |
+| `backend/app/services/store_ops.py` | `plan_split_batch_fefo`, `compute_substitution_price_diff`, `resolve_effective_permissions`, picker queue (role-checked), prepaid confirmation, barcode verify & split-batch FEFO allocation, pack freeze, 5-step allergen-safe substitution finder/proposer/customer responder, waste logging, inventory reconciliation |
+| `backend/app/services/admin_bi.py` | `validate_no_escalation`, `compute_commercial_pnl_totals` (6-state, zero double-counting), `compute_rolling_forecast` (7/30d Low/Base/High), `compute_what_if_projection`, founding admin 1-time bootstrap, Staff RBAC by email, SKU margin health, batch receiving, near-expiry action center, append-only refund ledger (Food-Safety Return Rule), store settings, immutable audit logs |
 | `backend/app/services/meal_planner.py` | Single lean `langgraph.graph.StateGraph` (`extract_intent → select_schedule → compute_costs → generate_explanation`), exact `Decimal` pack-ceiling vs. consumption cost, valid-only pantry subtraction, near-expiry rescue priority, store offer matching (no `cost_price_egp`), zero DB hold during LLM/embedding calls, and deterministic fallback |
-| `backend/app/services/commerce.py` | Public stores (`v_public_stores`), Egyptian addresses, persistent carts, atomic `checkout_open_cart` (`foodwise_backend`, `Decimal` math, zero leaked cost), `list_household_orders`, idempotent `sync_order_to_inventory` (`rls_transaction` + `order_inventory_syncs`) |
-| `backend/app/services/barcode.py` | Catalog-first lookup + UPC-A/EAN-13/GTIN-14 leading-zero equivalence + Open Food Facts v3→v2 global fallback (`product_name_ar/en/fr` chain, always `is_estimated=True, is_verified=False, latest_price=None`) |
+| `backend/app/services/commerce.py` | Public stores (`v_public_stores`), Egyptian addresses, persistent carts, atomic `checkout_open_cart` (`foodwise_backend`, `Decimal` math, zero leaked cost), `list_household_orders` (includes substitution proposal details), idempotent `sync_order_to_inventory` (`rls_transaction` + `order_inventory_syncs`) |
+| `backend/app/services/barcode.py` | Catalog-first lookup + `barcode_lookup_variants` (UPC-A/EAN-13/GTIN-14 leading-zero equivalence) + Open Food Facts v3→v2 global fallback (`product_name_ar/en/fr` chain, always `is_estimated=True, is_verified=False, latest_price=None`) |
 | `backend/app/services/{allergens,copilot,expiry,households,inventory,rag,rate_limit,store_inventory,storefront,units,voice}.py` | Core deterministic domain & grounded RAG services |
 
 ---
@@ -68,9 +71,11 @@
 
 - **Design System (`index.html`, `src/index.css`):** Warm orange gradient brand banner (`#F96302`), `Cairo` + `IBM Plex Sans Arabic`, 8pt spacing rhythm, `AR | EN` toggle (`src/lib/i18n.ts`, `RTL ↔ LTR`, synced with `profiles.preferred_lang`), inline voice mic button inside unified search bars (TTS removed).
 - **Modules:**
-  - `src/App.tsx`: Header Cart button + `EN/AR` + Account; 6 customer views (`Assistant` [strict login lock screen], `Recipes`, `Store`, `Shopping`, `Pantry`, `Barcode`) + `Account & Family` hub (with Auth recovery/reset/change password + `My Store Orders` shortcut); automatic `Shopping → Pantry` sync toggle (safe unit matching + toast); `onOrderPlaced` auto-checks matching shopping items; empty-pantry restock links; **Universal Barcode Scanner** (12 1D/2D formats, native `BarcodeDetector`, rear-main lens picker + switch lens, torch toggle, native autofocus photo scan, actionable `not_found` add card).
-  - `src/MealPlannerPanel.tsx`: Full AR/EN Lean `LangGraph` Meal & Pack-Cost Planner (`days`, `meals/day`, `budget`, 10 live cuisines, `Use It Before You Lose It` rescues, Actual Pack Purchase Cost vs. Recipe Consumption Cost cards, day-by-day meal schedule, missing pack table, 1-click Shopping List & Store Cart bridges, and saved plan history).
-  - `src/StorefrontPanel.tsx`: Top segmented switcher **`Products | My Orders`**, full-width responsive product grid, floating sticky Cart bar, slide-over **Cart & Checkout Drawer** (COD / InstaPay / Wallet + Egyptian addresses), and Orders `"Order received — Add to Pantry"` idempotent sync button.
+  - `src/App.tsx`: Native SPA path routing (`/` | `/picker` | `/admin`), Staff Portal Switcher bar & Account Store Ops jump card; Header Cart button + `EN/AR` + Account; 6 customer views (`Assistant`, `Recipes`, `Store`, `Shopping`, `Pantry`, `Barcode`) + `Account & Family` hub; `Shopping → Pantry` auto-sync; `Universal Barcode Scanner` (safe 1-key `html5-qrcode` config + lens switch + photo scan).
+  - `src/PickerPortal.tsx` (`/picker`): Bilingual fulfillment queue (`pending`/`confirmed`/`picking`/`packed`), prepaid confirm, start picking, barcode camera/manual verification + split-batch FEFO allocate, 5-step `SAFE_VERIFIED` substitution modal, pack freeze, waste logger, and inventory reconciliation.
+  - `src/AdminPortal.tsx` (`/admin`): One-time Founding Store Admin bootstrap card + 5 permission-gated tabs (`P&L & Forecast + What-If + Settings`, `Margins & Catalog + Receive Batch`, `Near-Expiry -20%/-35% + Waste + Refund Ledger`, `Staff RBAC by Email + No-Escalation`, `Audit Log`).
+  - `src/MealPlannerPanel.tsx`: Full AR/EN Lean `LangGraph` Meal & Pack-Cost Planner (`days`, `meals/day`, `budget`, presets, editable market prices, meal CRUD, saved plans).
+  - `src/StorefrontPanel.tsx`: Top segmented switcher **`Products | My Orders`**, full-width responsive product grid, floating sticky Cart bar, slide-over **Cart & Checkout Drawer**, **`Approve / Reject Substitute`** alert cards in My Orders, and `"Order received — Add to Pantry"` idempotent sync button.
   - `src/FamilyHubPanel.tsx`: Full AR/EN household size stepper, member ages/birth years, newborns welcome, memorial archiving, per-member & deletable allergens.
   - `src/ShoppingListPanel.tsx`: Full AR/EN conversational voice/text dock, auto-sync toggle, progress bar, WhatsApp/clipboard export, `"Shop in store"` bridge.
   - `src/lib/{api,i18n,supabase,voiceAndShoppingNlp}.ts`: Typed API, bilingual helpers, Supabase Auth, and Arabic voice/shopping NLP.
@@ -79,7 +84,7 @@
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`315 passed`** (`0` failed).
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`326 passed`** (`0` failed).
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 
@@ -87,6 +92,6 @@
 
 ## 6. Next Roadmap Slices
 
-1. **Lean LangGraph Meal & Pack-Cost Planner (`Phase 3B`):** Deterministic missing-ingredient calculator & Actual Pack Purchase Cost vs. Recipe Consumption Cost grounded over the `160` recipes + `30` Cairo store offers.
-2. **Store Ops & Admin BI Portals (`/picker` & `/admin`):** Picking barcode verify, `Split-Batch FEFO` allocation, 5-step safe substitution, Staff RBAC allowlist, and Margin/Profit/Shrinkage BI dashboard.
-3. **Logistics & Live Tracking (`/dispatch` & `/driver` — `0004_mvp1d.sql`):** SLA timers, Private Realtime GPS, hardened PoD OTP, and driver COD cash custody.
+1. **Expand Egyptian Store Catalog & Prices:** Grow Cairo flagship store beyond `30` offers toward `100–200` real SKUs (`product_ingredient_matches` + verified costs/prices) so meal-plan pack costing covers more recipes natively.
+2. **Logistics & Live Tracking (`/dispatch` & `/driver` — `0004_mvp1d.sql`):** SLA timers (`APT`/`ADT`), Leaflet/OSM fleet map, Private Realtime GPS, hardened on-arrival PoD OTP, and driver COD cash custody settlement.
+3. **Phase 2 ML Scale:** Colab personalized recipe re-ranker (`Food.com` + `user_recipe_interactions`), Time-Series forecasting (after 60–90 days real orders), Paymob/Fawry gateway, Web Push retention.
