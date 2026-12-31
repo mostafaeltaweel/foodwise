@@ -1,6 +1,6 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
-- **Last Updated:** `2026-12-29`
+- **Last Updated:** `2026-12-31`
 - **Current Milestone:** **Phase 3D Store Operations (`/picker`) & Admin BI / Staff RBAC (`/admin`) Portals** — Bilingual (`AR / EN`, `RTL ↔ LTR`) Unified React PWA routing `/`, `/picker`, and `/admin` over Supabase **`0003f_store_ops_and_admin_bi.sql`** (`foodwise_ops` non-`BYPASSRLS` role, `50/50` RLS tables), Founding Store Admin 1-click bootstrap, Picker barcode verification + split-batch FEFO allocation + 5-step allergen-safe customer-approved substitutions, waste logs, inventory reconciliation, append-only `refund_adjustment_ledger`, 6-state no-double-counting commercial P&L BI, deterministic 7/30d forecast, What-If simulator, near-expiry markdowns, Staff RBAC No-Escalation, and immutable audit trail.
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
@@ -13,8 +13,8 @@
   - **IPv4 Transaction Pooler:** `aws-1-eu-central-1.pooler.supabase.com:6543` (**NOT** `aws-0`; requires `prepare_threshold=None` in `psycopg`, recommend `?sslmode=require`).
   - **RLS Coverage:** **`50/50`** `public` tables have RLS enabled (`0` disabled).
   - **Auth Reminder:** Keep `Site URL = https://foodwise.mostafa-eltaweel000.workers.dev` and `Redirect URLs = https://foodwise.mostafa-eltaweel000.workers.dev/**` + `http://localhost:5173/**` in Supabase Auth URL Configuration.
-- **Backend Hosting (Live):** **`https://foodwise-djb1.onrender.com`** (Render Free Docker Web Service, `Root Directory: backend`, `/health` = `200 OK`, CORS exact-matched to `https://foodwise.mostafa-eltaweel000.workers.dev`).
-- **Frontend Hosting (Live):** **`https://foodwise.mostafa-eltaweel000.workers.dev`** (Cloudflare Workers Static Assets, `Root Directory: frontend`, `npm run build`, SPA asset handling + `public/_headers`). `frontend/src/lib/api.ts` accepts `VITE_API_URL` or `VITE_API_BASE_URL` and defaults to `https://foodwise-djb1.onrender.com` in production builds.
+- **Backend Hosting (Live):** **`https://foodwise-ai-eta.vercel.app`** (Vercel Python 3.12 FastAPI on Fluid Compute, `Root Directory: backend`, `regions: ["fra1"]` Frankfurt co-located with Supabase `eu-central-1`, `/health` = `200 OK`, CORS exact-matched to `https://foodwise.mostafa-eltaweel000.workers.dev`; migrated off unreachable Render `*.onrender.com`).
+- **Frontend Hosting (Live):** **`https://foodwise.mostafa-eltaweel000.workers.dev`** (Cloudflare Workers Static Assets, `Root Directory: frontend`, `npm run build`, SPA asset handling + `public/_headers`). `frontend/src/lib/api.ts` accepts `VITE_API_URL` or `VITE_API_BASE_URL` and defaults to `https://foodwise-ai-eta.vercel.app` in production builds.
 
 ---
 
@@ -53,7 +53,7 @@
 
 | File | Key Exports & Responsibilities |
 | :--- | :--- |
-| `backend/app/config.py` | `Settings` (`cors_origins`, `usda_fdc_api_key`, `SecretStr` credentials), `get_settings` |
+| `backend/app/config.py` | `Settings` (`cors_origins`, `usda_fdc_api_key`, `SecretStr` credentials, `AliasChoices` accepting `VITE_SUPABASE_*` fallback), `get_settings` |
 | `backend/app/db.py` | `init_pool` (`prepare_threshold=None`), `db_transaction`, `rls_transaction`, `backend_write_transaction` (`SET LOCAL ROLE foodwise_backend`), `ops_write_transaction` (`SET LOCAL ROLE foodwise_ops`), `ping_db` |
 | `backend/app/auth.py` | `AuthenticatedUser`, `verify_supabase_token`, `get_current_user`, `get_optional_user` |
 | `backend/app/schemas.py` | Strict Pydantic v2 `Decimal` contracts across Customer, Household, Meal Planner, Storefront, Store Ops (`/picker`), Staff RBAC, Waste, Refunds, Margin Health & Commercial BI (`/admin`) |
@@ -84,7 +84,7 @@
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`326 passed`** (`0` failed).
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`329 passed`** (`0` failed).
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 

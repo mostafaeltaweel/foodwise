@@ -8,7 +8,7 @@ const configuredApiUrl = (
 export const API_URL: string =
   configuredApiUrl ||
   (import.meta.env.PROD
-    ? "https://foodwise-djb1.onrender.com"
+    ? "https://foodwise-ai-eta.vercel.app"
     : "http://localhost:8000");
 
 export type MeasureStatus = "verified" | "taste_only" | "unverified";
