@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 19 Files / 21 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 20 Files / 22 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -42,6 +42,7 @@
 | `0003l_order_lifecycle_finance_bulk_ops.sql` | Expands `orders` to 6 stages (`pending → confirmed → picking → packed → out_for_delivery → delivered` + driver fields), adds `require_manual_order_confirm` flag, creates `store_expenses` (Payroll/OpEx) & `supplier_purchases` (Cash Flow & Stock, zero double-counting), and updates `fn_authorized_daily_profit` (`55/55` RLS). |
 | `0003m_orders_delivery_column_grants.sql` | Adds column-level `GRANT SELECT (dispatched_at, delivered_at, driver_name, driver_phone)` on `public.orders` to `authenticated, foodwise_backend` so customer `طلباتي` renders the 6-step tracking stepper and driver info cleanly. |
 | `0003n_crm_notifications_offers_cancel.sql` | Enables `notifications` grants/RLS; adds `title_ar`/`title_en`/`max_uses_per_user`/`automation_rule_id` to `offers`; creates `offer_redemptions` & `store_offer_automations` (both RLS + FK indexes); adds `admin_reply`/`replied_at` to `customer_feedback`; adds `fn_update_customer_segment`, `enable_automated_offers` flag, and pre-pick cancellation support (`57/57` RLS). |
+| `0003o_fix_cancel_and_offers_grants.sql` | Allows `foodwise_backend` to release `inventory_reservations` on owner pre-pick cancellation (`pending`/`confirmed` → `cancelled`, merged `p_backend_reservations_lock`), widens `orders`/`store_offers` policies to include `confirmed`, and adds minimal column-level `SELECT` on `products`/`profiles` for checkout offer evaluation. |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.

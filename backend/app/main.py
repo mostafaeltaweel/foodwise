@@ -2748,7 +2748,7 @@ def create_app(
         user: Annotated[AuthenticatedUser, Depends(get_current_user)],
         pool: Annotated[Any, Depends(get_db_pool)],
     ) -> list[dict[str, Any]]:
-        with db.backend_write_transaction(user_id=user.id, pool=pool) as conn:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
             return list_eligible_offers_for_customer(conn, store_id=store_id, user_id=user.id)
 
     @app.post("/api/v1/households/{household_id}/orders/{order_id}/cancel", tags=["storefront"])
