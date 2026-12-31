@@ -10,6 +10,7 @@ import {
   type PublicStore,
   type StoreBanner,
   type StorefrontOffer,
+  type StoreOfferPromo,
 } from "./lib/api";
 import { COPY, pickLocalized, type Lang } from "./lib/i18n";
 import {
@@ -62,6 +63,7 @@ export function StorefrontPanel({
   const [stores, setStores] = useState<PublicStore[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
   const [banners, setBanners] = useState<StoreBanner[]>([]);
+  const [myOffers, setMyOffers] = useState<StoreOfferPromo[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [activeCategory, setActiveCategory] = useState("");
   const [query, setQuery] = useState(initialQuery ?? "");
@@ -89,6 +91,7 @@ export function StorefrontPanel({
   const [confirmedOrder, setConfirmedOrder] = useState<OrderOut | null>(null);
   const [orders, setOrders] = useState<OrderOut[]>([]);
   const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [subBusyItemId, setSubBusyItemId] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -177,6 +180,7 @@ export function StorefrontPanel({
     if (!token || !householdId || !selectedStoreId) {
       setCart(null);
       setOrders([]);
+      setMyOffers([]);
       onCartCountChange(0);
       return;
     }
@@ -185,7 +189,8 @@ export function StorefrontPanel({
       api.cart(householdId, selectedStoreId, token).catch(() => null),
       api.addresses(householdId, token).catch(() => [] as CustomerAddress[]),
       api.orders(householdId, token).catch(() => [] as OrderOut[]),
-    ]).then(([cartRes, addrRes, orderRes]) => {
+      api.myStoreOffers(selectedStoreId, token).catch(() => [] as StoreOfferPromo[]),
+    ]).then(([cartRes, addrRes, orderRes, myOffersRes]) => {
       if (cancelled) return;
       if (cartRes) {
         setCart(cartRes);
@@ -198,6 +203,7 @@ export function StorefrontPanel({
         setShowAddressForm(true);
       }
       setOrders(orderRes);
+      setMyOffers(myOffersRes);
     });
     return () => {
       cancelled = true;
@@ -377,6 +383,32 @@ export function StorefrontPanel({
     }
   };
 
+  const handleCancelOrder = async (order: OrderOut) => {
+    if (!token || !householdId) return;
+    setCancellingOrderId(order.id);
+    setOrderNotice(null);
+    setError(null);
+    try {
+      await api.cancelCustomerOrder(householdId, order.id, "customer_request", token);
+      const freshOrders = await api.orders(householdId, token);
+      setOrders(freshOrders);
+      setOrderNotice({
+        tone: "warn",
+        text: lang === "ar" ? "تم إلغاء الطلب وتحرير الكمية بنجاح." : "Order cancelled and stock released.",
+      });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : lang === "ar"
+            ? "تعذر إلغاء الطلب حاليًا."
+            : "Could not cancel this order.",
+      );
+    } finally {
+      setCancellingOrderId(null);
+    }
+  };
+
   const handleDecideSubstitution = async (
     orderId: string,
     itemId: string,
@@ -481,6 +513,50 @@ export function StorefrontPanel({
               </article>
             );
           })}
+        </section>
+      )}
+
+      {/* Personal & Segment Offers Strip */}
+      {token && myOffers.length > 0 && view === "catalog" && (
+        <section className="space-y-2 rounded-3xl border border-safe/30 bg-safe-soft/35 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-extrabold text-safe">
+              {lang === "ar" ? "عروضك الخاصة" : "Your Special Offers"}
+            </h3>
+            <span className="rounded-full bg-safe px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+              {myOffers.length}
+            </span>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {myOffers.map((off) => (
+              <div
+                key={off.id}
+                className="min-w-[220px] shrink-0 rounded-2xl border border-safe/25 bg-white p-3 text-xs shadow-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-ink">
+                    {pickLocalized(lang, off.title_ar ?? "", off.title_en) ||
+                      (lang === "ar" ? "عرض خاص" : "Special Offer")}
+                  </strong>
+                  <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-extrabold text-brand">
+                    {off.discount_type === "percent"
+                      ? `-${off.discount_value}%`
+                      : `-${off.discount_value} ${t.egp}`}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-muted">
+                  {off.product_name_ar
+                    ? `${lang === "ar" ? "على منتج:" : "On:"} ${off.product_name_ar}`
+                    : lang === "ar"
+                      ? "على كامل السلة"
+                      : "Cart-wide"}
+                  {Number(off.min_order_egp) > 0
+                    ? ` · ${lang === "ar" ? "حد أدنى" : "Min"} ${off.min_order_egp} ${t.egp}`
+                    : ""}
+                </p>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
@@ -982,6 +1058,22 @@ export function StorefrontPanel({
                           </span>
                         </button>
                       )}
+                      {(order.status === "pending" || order.status === "confirmed") && (
+                        <button
+                          type="button"
+                          disabled={cancellingOrderId === order.id}
+                          onClick={() => void handleCancelOrder(order)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-danger/35 bg-white px-3.5 text-xs font-bold text-danger hover:bg-danger-soft disabled:opacity-50"
+                        >
+                          <span>
+                            {cancellingOrderId === order.id
+                              ? "…"
+                              : lang === "ar"
+                                ? "إلغاء الطلب"
+                                : "Cancel Order"}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </article>
@@ -1115,6 +1207,17 @@ export function StorefrontPanel({
                         {cart.subtotal_egp} {t.egp}
                       </span>
                     </div>
+                    {Number(cart.offer_discount_egp ?? 0) > 0 && (
+                      <div className="flex justify-between font-bold text-safe">
+                        <span>
+                          {lang === "ar" ? "خصم العرض الخاص" : "Special Offer Discount"}
+                          {cart.applied_offer_title ? ` (${cart.applied_offer_title})` : ""}
+                        </span>
+                        <span>
+                          -{cart.offer_discount_egp} {t.egp}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-muted">
                       <span>{t.deliveryFee}</span>
                       <span className="font-bold text-ink">

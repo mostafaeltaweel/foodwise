@@ -16,6 +16,7 @@ import {
   type HouseholdMemberProfile,
   type Ingredient,
   type InventoryBatch,
+  type NotificationEntry,
   type PreparationState,
   type Product,
   type ProductPrice,
@@ -29,6 +30,7 @@ import {
 } from "./lib/api";
 import { FamilyHubPanel } from "./FamilyHubPanel";
 import { FeedbackModal } from "./components/FeedbackModal";
+import { NotificationsDrawer } from "./components/NotificationsDrawer";
 import { installGlobalErrorReporting } from "./components/ErrorBoundary";
 import type { StorefrontView } from "./StorefrontPanel";
 
@@ -4099,6 +4101,8 @@ export default function App() {
   const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
   const storeFlags = { ...DEFAULT_STORE_FEATURE_FLAGS, ...(stores[0]?.feature_flags || {}) };
   const storeFlagsRef = useRef(storeFlags);
   storeFlagsRef.current = storeFlags;
@@ -4130,6 +4134,27 @@ export default function App() {
 
   const [session, setSession] = useState<Session | null>(null);
   const token = session?.access_token ?? null;
+  const loadNotifications = useCallback(async () => {
+    if (!token) {
+      setNotifications([]);
+      return;
+    }
+    try {
+      const list = await api.notifications(token);
+      setNotifications(list);
+    } catch {
+      /* ignore transient polling failures */
+    }
+  }, [token]);
+  useEffect(() => {
+    void loadNotifications();
+    if (!token) return;
+    const id = window.setInterval(() => {
+      void loadNotifications();
+    }, 45000);
+    return () => window.clearInterval(id);
+  }, [loadNotifications, token]);
+  const unreadNotifCount = notifications.filter((n) => !n.read_at).length;
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
   const [household, setHousehold] = useState<Household | null>(null);
@@ -4829,6 +4854,24 @@ export default function App() {
             </div>
           </div>
           <div className="flex w-full items-center gap-2 sm:w-auto">
+            {token && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifDrawerOpen(true);
+                  void loadNotifications();
+                }}
+                aria-label={lang === "ar" ? "الإشعارات" : "Notifications"}
+                className="relative inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-2xl border border-white/40 bg-white/15 px-3 text-sm font-extrabold text-white backdrop-blur-xs hover:bg-white/25"
+              >
+                <span aria-hidden="true">🔔</span>
+                {unreadNotifCount > 0 && (
+                  <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-brand">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -5341,6 +5384,15 @@ export default function App() {
         token={token}
         storeId={stores[0]?.id ?? null}
         householdId={householdId}
+      />
+
+      <NotificationsDrawer
+        open={notifDrawerOpen}
+        onClose={() => setNotifDrawerOpen(false)}
+        lang={lang}
+        token={token}
+        notifications={notifications}
+        onChanged={loadNotifications}
       />
     </div>
   );

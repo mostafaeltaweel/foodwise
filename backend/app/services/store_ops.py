@@ -468,6 +468,23 @@ def confirm_prepaid_order(
         "UPDATE public.orders SET status = 'confirmed' WHERE id = %s AND store_id = %s",
         (order_id, store_id),
     )
+    from app.services.crm import send_notification
+
+    owner_row = conn.execute(
+        "SELECT customer_id, household_id, order_number FROM public.orders WHERE id = %s",
+        (order_id,),
+    ).fetchone()
+    if owner_row:
+        send_notification(
+            conn,
+            user_id=owner_row["customer_id"],
+            household_id=owner_row.get("household_id"),
+            store_id=store_id,
+            order_id=order_id,
+            notification_type="order_status",
+            title=f"تم تأكيد طلبك {owner_row['order_number']} ✓",
+            body="تم استلام الطلب من المخزن وسيبدأ التحضير قريبًا.",
+        )
     _write_audit(
         conn,
         store_id=store_id,
@@ -517,6 +534,23 @@ def confirm_store_order(
         "UPDATE public.orders SET status = 'confirmed' WHERE id = %s AND store_id = %s",
         (order_id, store_id),
     )
+    from app.services.crm import send_notification
+
+    owner_row = conn.execute(
+        "SELECT customer_id, household_id, order_number FROM public.orders WHERE id = %s",
+        (order_id,),
+    ).fetchone()
+    if owner_row:
+        send_notification(
+            conn,
+            user_id=owner_row["customer_id"],
+            household_id=owner_row.get("household_id"),
+            store_id=store_id,
+            order_id=order_id,
+            notification_type="order_status",
+            title=f"تم تأكيد طلبك {owner_row['order_number']} ✓",
+            body="تم استلام الطلب من المخزن وسيبدأ التحضير قريبًا.",
+        )
     _write_audit(
         conn,
         store_id=store_id,
@@ -621,6 +655,30 @@ def mark_order_delivered(
         "UPDATE public.orders SET status = 'delivered' WHERE id = %s AND store_id = %s",
         (order_id, store_id),
     )
+    from app.services.crm import send_notification, trigger_post_delivery_automations
+
+    ord_info = conn.execute(
+        "SELECT customer_id, household_id, order_number FROM public.orders WHERE id = %s",
+        (order_id,),
+    ).fetchone()
+    if ord_info:
+        send_notification(
+            conn,
+            user_id=ord_info["customer_id"],
+            household_id=ord_info.get("household_id"),
+            store_id=store_id,
+            order_id=order_id,
+            notification_type="order_status",
+            title=f"تم تسليم طلبك {ord_info['order_number']} 🎉",
+            body="نتمنى لك تجربة رائعة! يمكنك إضافة الأصناف لمخزونك الآن.",
+        )
+        trigger_post_delivery_automations(
+            conn,
+            store_id=store_id,
+            order_id=order_id,
+            customer_id=ord_info["customer_id"],
+            household_id=ord_info.get("household_id"),
+        )
     _write_audit(
         conn,
         store_id=store_id,
@@ -641,6 +699,83 @@ def mark_order_delivered(
         details={"status": "delivered"},
     )
     return {"order_id": str(order_id), "status": "delivered"}
+
+
+def cancel_store_order(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    order_id: UUID,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Staff cancellation (requires can_cancel_orders), releases active holds & notifies customer."""
+    role = _actor_role_for_store(conn, store_id, actor_user_id)
+    from app.services.admin_bi import _get_actor_permissions
+
+    _, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_cancel_orders:
+        raise StoreOpsForbiddenError("Missing can_cancel_orders permission")
+
+    order = conn.execute(
+        "SELECT id, customer_id, household_id, order_number, status FROM public.orders WHERE id = %s AND store_id = %s FOR UPDATE",
+        (order_id, store_id),
+    ).fetchone()
+    if order is None:
+        raise StoreOpsNotFoundError("Order not found")
+    if order["status"] not in ("pending", "confirmed", "picking"):
+        raise StoreOpsError(f"لا يمكن إلغاء طلب في حالة {order['status']}")
+
+    resvs = conn.execute(
+        """
+        UPDATE public.inventory_reservations
+        SET status = 'released'
+        WHERE order_id = %s AND store_id = %s AND status = 'reserved'
+        RETURNING store_offer_id, qty
+        """,
+        (order_id, store_id),
+    ).fetchall()
+    for rv in resvs:
+        conn.execute(
+            "UPDATE public.store_offers SET reserved_qty = greatest(0, reserved_qty - %s) WHERE id = %s AND store_id = %s",
+            (int(rv["qty"]), rv["store_offer_id"], store_id),
+        )
+    conn.execute(
+        "UPDATE public.orders SET status = 'cancelled' WHERE id = %s AND store_id = %s",
+        (order_id, store_id),
+    )
+    from app.services.crm import send_notification
+
+    send_notification(
+        conn,
+        user_id=order["customer_id"],
+        household_id=order.get("household_id"),
+        store_id=store_id,
+        order_id=order_id,
+        notification_type="order_status",
+        title=f"تم إلغاء الطلب {order['order_number']}",
+        body=(reason or "تم إلغاء الطلب من قِبل المتجر وتحرير الحجز.").strip(),
+    )
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="order.cancelled",
+        entity_type="order",
+        entity_id=order_id,
+        before_json={"status": order["status"]},
+        after_json={"status": "cancelled", "reason": reason},
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.cancelled",
+        user_id=actor_user_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={"reason": reason or ""},
+    )
+    return {"order_id": str(order_id), "status": "cancelled"}
 
 
 def start_order_picking(

@@ -165,10 +165,11 @@ def test_checkout_open_cart_computes_exact_decimal_totals_and_hides_cost() -> No
         elif "FROM public.v_public_stores" in sql:
             res.fetchone.return_value = {"customer_delivery_fee_egp": Decimal("25.00")}
         elif "INSERT INTO public.orders" in sql:
-            # Verify gross=200.00, delivery=25.00, payable=205.00 (200 - 20 markdown + 25)
+            # Verify gross=200.00, order_discount=0.00, delivery=25.00, payable=205.00 (200 - 20 markdown + 25)
             assert params[7] == Decimal("200.00")
-            assert params[8] == Decimal("25.00")
-            assert params[9] == Decimal("205.00")
+            assert params[8] == Decimal("0.00")
+            assert params[9] == Decimal("25.00")
+            assert params[10] == Decimal("205.00")
             res.fetchone.return_value = {
                 "id": order_id,
                 "order_number": "FW-20261228-ABC123",

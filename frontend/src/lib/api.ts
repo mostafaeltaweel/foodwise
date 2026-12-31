@@ -322,6 +322,7 @@ export interface StoreFeatureFlags {
   require_barcode_scan: boolean;
   enable_substitutions: boolean;
   require_manual_order_confirm: boolean;
+  enable_automated_offers: boolean;
   enable_cod: boolean;
   enable_instapay: boolean;
   enable_promo_banners: boolean;
@@ -336,6 +337,7 @@ export const DEFAULT_STORE_FEATURE_FLAGS: StoreFeatureFlags = {
   require_barcode_scan: true,
   enable_substitutions: true,
   require_manual_order_confirm: true,
+  enable_automated_offers: true,
   enable_cod: true,
   enable_instapay: true,
   enable_promo_banners: true,
@@ -410,6 +412,9 @@ export interface CartOut {
   household_id: string;
   items: CartItemOut[];
   subtotal_egp: string;
+  offer_discount_egp?: string;
+  applied_offer_id?: string | null;
+  applied_offer_title?: string | null;
   delivery_fee_egp: string;
   estimated_total_egp: string;
 }
@@ -1195,7 +1200,79 @@ export interface CustomerFeedbackEntry {
   contact_info: string | null;
   status: FeedbackStatus;
   admin_note: string | null;
+  admin_reply?: string | null;
+  replied_at?: string | null;
   handled_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationEntry {
+  id: string;
+  user_id: string;
+  household_id: string | null;
+  store_id: string | null;
+  order_id: string | null;
+  notification_type: string;
+  title: string;
+  body: string;
+  payload_json: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+}
+
+export type CustomerSegment = "new" | "vip" | "occasional" | "at_risk";
+export type DiscountType = "percent" | "fixed";
+export type AutomationTrigger = "first_order_delivered" | "nth_order_delivered" | "winback_inactive";
+
+export interface CustomerCrmSummary {
+  user_id: string;
+  full_name: string;
+  phone: string | null;
+  customer_segment: CustomerSegment;
+  computed_segment: CustomerSegment;
+  orders_count: number;
+  delivered_count: number;
+  total_spent_egp: string;
+  last_order_at: string | null;
+}
+
+export interface StoreOfferPromo {
+  id: string;
+  store_id: string;
+  target_user_id: string | null;
+  target_user_name: string | null;
+  customer_segment: CustomerSegment | null;
+  store_offer_id: string | null;
+  product_name_ar: string | null;
+  title_ar: string | null;
+  title_en: string | null;
+  discount_type: DiscountType;
+  discount_value: string;
+  min_order_egp: string;
+  max_uses_per_user: number;
+  valid_from: string;
+  valid_until: string;
+  is_active: boolean;
+  automation_rule_id: string | null;
+  created_at: string;
+}
+
+export interface OfferAutomation {
+  id: string;
+  store_id: string;
+  name_ar: string;
+  trigger_type: AutomationTrigger;
+  trigger_threshold: number;
+  store_offer_id: string | null;
+  product_name_ar: string | null;
+  discount_type: DiscountType;
+  discount_value: string;
+  min_order_egp: string;
+  valid_days: number;
+  notif_title_ar: string;
+  notif_body_ar: string;
+  is_active: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -2052,12 +2129,154 @@ export const api = {
   updateAdminFeedback: (
     storeId: string,
     feedbackId: string,
-    payload: { status?: FeedbackStatus; admin_note?: string | null },
+    payload: {
+      status?: FeedbackStatus;
+      admin_note?: string | null;
+      admin_reply?: string | null;
+      send_notification?: boolean;
+    },
     token: string,
   ) =>
     request<CustomerFeedbackEntry>(
       `/api/v1/stores/${encodeURIComponent(storeId)}/admin/feedback/${encodeURIComponent(feedbackId)}`,
       { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  notifications: (token: string, limit = 40) =>
+    request<NotificationEntry[]>(`/api/v1/notifications?limit=${limit}`, {}, token),
+  markNotificationRead: (notificationId: string, token: string) =>
+    request<{ updated: boolean }>(
+      `/api/v1/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: "POST" },
+      token,
+    ),
+  markAllNotificationsRead: (token: string) =>
+    request<{ updated: number }>("/api/v1/notifications/read-all", { method: "POST" }, token),
+  myStoreOffers: (storeId: string, token: string) =>
+    request<StoreOfferPromo[]>(`/api/v1/stores/${encodeURIComponent(storeId)}/my-offers`, {}, token),
+  cancelCustomerOrder: (householdId: string, orderId: string, reason: string | null, token: string) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+      token,
+    ),
+  cancelStoreOrder: (storeId: string, orderId: string, reason: string | null, token: string) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/picker/orders/${encodeURIComponent(orderId)}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+      token,
+    ),
+  adminCustomers: (storeId: string, token: string, segment?: CustomerSegment | "") => {
+    const qs = segment ? `?segment=${encodeURIComponent(segment)}` : "";
+    return request<CustomerCrmSummary[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/customers${qs}`,
+      {},
+      token,
+    );
+  },
+  sendAdminNotification: (
+    storeId: string,
+    payload: {
+      target_user_id?: string | null;
+      customer_segment?: CustomerSegment | null;
+      title: string;
+      body: string;
+      notification_type?: string;
+    },
+    token: string,
+  ) =>
+    request<{ sent_count: number }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/notifications/send`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminPromoOffers: (storeId: string, token: string) =>
+    request<StoreOfferPromo[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers-promo`,
+      {},
+      token,
+    ),
+  createAdminPromoOffer: (
+    storeId: string,
+    payload: {
+      target_user_id?: string | null;
+      customer_segment?: CustomerSegment | null;
+      store_offer_id?: string | null;
+      title_ar: string;
+      discount_type: DiscountType;
+      discount_value: string;
+      min_order_egp?: string;
+      max_uses_per_user?: number;
+      valid_days?: number;
+      notify_customers?: boolean;
+    },
+    token: string,
+  ) =>
+    request<StoreOfferPromo>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers-promo`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminPromoOffer: (
+    storeId: string,
+    offerId: string,
+    payload: { is_active?: boolean; title_ar?: string },
+    token: string,
+  ) =>
+    request<StoreOfferPromo>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers-promo/${encodeURIComponent(offerId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteAdminPromoOffer: (storeId: string, offerId: string, token: string) =>
+    request<{ deleted: boolean }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers-promo/${encodeURIComponent(offerId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  adminAutomations: (storeId: string, token: string) =>
+    request<OfferAutomation[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/automations`,
+      {},
+      token,
+    ),
+  createAdminAutomation: (
+    storeId: string,
+    payload: {
+      name_ar: string;
+      trigger_type: AutomationTrigger;
+      trigger_threshold?: number;
+      store_offer_id?: string | null;
+      discount_type: DiscountType;
+      discount_value: string;
+      min_order_egp?: string;
+      valid_days?: number;
+      notif_title_ar: string;
+      notif_body_ar: string;
+      is_active?: boolean;
+    },
+    token: string,
+  ) =>
+    request<OfferAutomation>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/automations`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminAutomation: (
+    storeId: string,
+    ruleId: string,
+    payload: { is_active?: boolean },
+    token: string,
+  ) =>
+    request<OfferAutomation>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/automations/${encodeURIComponent(ruleId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteAdminAutomation: (storeId: string, ruleId: string, token: string) =>
+    request<{ deleted: boolean }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/automations/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" },
       token,
     ),
   confirmStoreOrder: (

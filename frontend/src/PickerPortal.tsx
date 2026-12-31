@@ -311,6 +311,24 @@ export function PickerPortal({
     }
   };
 
+  const handleCancelOrder = async (orderId: string) => {
+    if (!token || !selectedStoreId) return;
+    setBusyKey(`cancel-${orderId}`);
+    setNotice(null);
+    try {
+      await api.cancelStoreOrder(selectedStoreId, orderId, "staff_cancelled", token);
+      setNotice({
+        tone: "warn",
+        text: isEn ? "Order cancelled and stock released." : "تم إلغاء الطلب وتحرير الكمية بنجاح.",
+      });
+      await loadQueue();
+    } catch (err) {
+      setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Error" });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleStartPicking = async (orderId: string) => {
     if (!token || !selectedStoreId) return;
     setBusyKey(`start-${orderId}`);
@@ -771,18 +789,40 @@ export function PickerPortal({
                                 ? isEn ? "Confirm Order" : "تأكيد استلام الطلب (مؤكد)"
                                 : isEn ? "Confirm Paid" : "تأكيد التحصيل والطلب"}
                             </button>
+                            {activeMembership.effective_permissions.can_cancel_orders && (
+                              <button
+                                type="button"
+                                disabled={busyKey === `cancel-${order.id}`}
+                                onClick={() => void handleCancelOrder(order.id)}
+                                className="min-h-9 rounded-lg border border-danger/35 bg-white px-3 text-xs font-bold text-danger hover:bg-danger-soft disabled:opacity-40"
+                              >
+                                {isEn ? "Cancel" : "إلغاء الطلب"}
+                              </button>
+                            )}
                           </div>
                         )}
                         {order.status === "confirmed" &&
                           ["picker_packer", "store_admin"].includes(activeMembership.role_template) && (
-                            <button
-                              type="button"
-                              disabled={busyKey === `start-${order.id}`}
-                              onClick={() => void handleStartPicking(order.id)}
-                              className="mt-2 min-h-9 rounded-lg bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
-                            >
-                              {isEn ? "Start Picking" : "بدء التحضير"}
-                            </button>
+                            <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyKey === `start-${order.id}`}
+                                onClick={() => void handleStartPicking(order.id)}
+                                className="min-h-9 rounded-lg bg-brand px-4 text-xs font-bold text-white hover:bg-brand-hover"
+                              >
+                                {isEn ? "Start Picking" : "بدء التحضير"}
+                              </button>
+                              {activeMembership.effective_permissions.can_cancel_orders && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `cancel-${order.id}`}
+                                  onClick={() => void handleCancelOrder(order.id)}
+                                  className="min-h-9 rounded-lg border border-danger/35 bg-white px-3 text-xs font-bold text-danger hover:bg-danger-soft disabled:opacity-40"
+                                >
+                                  {isEn ? "Cancel" : "إلغاء الطلب"}
+                                </button>
+                              )}
+                            </div>
                           )}
                         {order.status === "picking" && (
                           <button

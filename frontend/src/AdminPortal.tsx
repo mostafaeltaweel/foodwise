@@ -6,8 +6,10 @@ import {
   type AdminProfitDashboard,
   type AppErrorLogEntry,
   type AuditLogEntry,
+  type CustomerCrmSummary,
   type CustomerFeedbackEntry,
   type NearExpiryBatch,
+  type OfferAutomation,
   type PickerOrder,
   type PublicStore,
   type RefundAdjustment,
@@ -18,6 +20,7 @@ import {
   type StoreBanner,
   type StoreExpense,
   type StoreFinanceSummary,
+  type StoreOfferPromo,
   type StoreSettings,
   type SupplierPurchase,
   type TransactionLogEntry,
@@ -27,6 +30,7 @@ import {
 import type { Lang } from "./lib/i18n";
 import { AdminBannersSection } from "./components/admin/AdminBannersSection";
 import { AdminCatalogSection } from "./components/admin/AdminCatalogSection";
+import { AdminCrmSection } from "./components/admin/AdminCrmSection";
 import { AdminFinanceSection } from "./components/admin/AdminFinanceSection";
 import { AdminMonitoringSection } from "./components/admin/AdminMonitoringSection";
 import { AdminSettingsSection } from "./components/admin/AdminSettingsSection";
@@ -53,7 +57,7 @@ interface AdminPortalProps {
   onOpenAccount: () => void;
 }
 
-type AdminTab = "pnl" | "catalog" | "finance" | "banners" | "staff" | "monitoring" | "settings";
+type AdminTab = "pnl" | "catalog" | "finance" | "crm" | "banners" | "staff" | "monitoring" | "settings";
 
 const ROLE_OPTIONS: Array<{ value: StaffRoleTemplate; ar: string; en: string }> = [
   { value: "store_admin", ar: "مدير متجر (كامل)", en: "Store Admin" },
@@ -117,6 +121,10 @@ export function AdminPortal({
 
   const [banners, setBanners] = useState<StoreBanner[]>([]);
 
+  const [crmCustomers, setCrmCustomers] = useState<CustomerCrmSummary[]>([]);
+  const [crmOffers, setCrmOffers] = useState<StoreOfferPromo[]>([]);
+  const [crmAutomations, setCrmAutomations] = useState<OfferAutomation[]>([]);
+
   const [financeSummary, setFinanceSummary] = useState<StoreFinanceSummary | null>(null);
   const [expenses, setExpenses] = useState<StoreExpense[]>([]);
   const [purchases, setPurchases] = useState<SupplierPurchase[]>([]);
@@ -175,6 +183,19 @@ export function AdminPortal({
         setFinanceSummary(sRes);
         setExpenses(eRes);
         setPurchases(pRes);
+        setMargins(mRes);
+      } else if (tab === "crm" && (perms.can_edit_prices || perms.can_manage_staff)) {
+        const [custRes, offRes, autoRes, mRes] = await Promise.all([
+          api.adminCustomers(selectedStoreId, token).catch(() => []),
+          api.adminPromoOffers(selectedStoreId, token).catch(() => []),
+          api.adminAutomations(selectedStoreId, token).catch(() => []),
+          perms.can_view_costs
+            ? api.adminMargins(selectedStoreId, token).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        setCrmCustomers(custRes);
+        setCrmOffers(offRes);
+        setCrmAutomations(autoRes);
         setMargins(mRes);
       } else if (tab === "banners") {
         setBanners(await api.adminBanners(selectedStoreId, token));
@@ -430,6 +451,7 @@ export function AdminPortal({
                 { key: "pnl", show: perms.can_view_costs, ar: "الأرباح والتوقعات", en: "P&L & Forecast" },
                 { key: "catalog", show: perms.can_view_costs, ar: "المنتجات والمخزون", en: "Products & Stock" },
                 { key: "finance", show: perms.can_view_costs, ar: "المرتبات والمشتريات", en: "Finance & PO" },
+                { key: "crm", show: perms.can_edit_prices || perms.can_manage_staff, ar: "العملاء والعروض", en: "CRM & Offers" },
                 { key: "banners", show: perms.can_edit_prices || perms.can_manage_staff, ar: "العروض والبانرات", en: "Banners" },
                 { key: "staff", show: perms.can_manage_staff, ar: "الموظفين", en: "Staff" },
                 { key: "monitoring", show: perms.can_manage_staff, ar: "المراقبة والشكاوى", en: "Logs & Feedback" },
@@ -646,6 +668,21 @@ export function AdminPortal({
               summary={financeSummary}
               expenses={expenses}
               purchases={purchases}
+              onRefresh={loadTab}
+              onNotice={setNotice}
+            />
+          )}
+
+          {/* TAB 2C: CRM, Notifications, Targeted & Automated Offers */}
+          {tab === "crm" && (
+            <AdminCrmSection
+              lang={lang}
+              token={token}
+              storeId={selectedStoreId}
+              customers={crmCustomers}
+              offers={crmOffers}
+              automations={crmAutomations}
+              margins={margins}
               onRefresh={loadTab}
               onNotice={setNotice}
             />

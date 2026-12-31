@@ -82,6 +82,14 @@ const FLAG_META: Array<{
     descEn: "Display promotional banner carousel on storefront.",
   },
   {
+    key: "enable_automated_offers",
+    group: "ui",
+    ar: "العروض المؤتمتة (بعد الطلبات)",
+    en: "Automated Offers & Rewards",
+    descAr: "إرسال عروض وخصومات تلقائيًا للعملاء بعد أول طلب أو عدد محدد من الطلبات.",
+    descEn: "Automatically issue reward offers after first or Nth delivered order.",
+  },
+  {
     key: "enable_meal_planner",
     group: "ui",
     ar: "مخطط الوجبات الذكي",

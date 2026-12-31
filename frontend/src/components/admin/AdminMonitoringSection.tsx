@@ -39,6 +39,7 @@ export function AdminMonitoringSection({
   const [txFilter, setTxFilter] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   const filteredTx = transactions.filter((t) =>
     !txFilter.trim() ? true : t.event_type.toLowerCase().includes(txFilter.trim().toLowerCase()),
@@ -82,6 +83,37 @@ export function AdminMonitoringSection({
         token,
       );
       onNotice({ tone: "ok", text: isEn ? "Feedback updated." : "تم تحديث حالة الملاحظة." });
+      await onRefresh();
+    } catch (e) {
+      onNotice({ tone: "danger", text: e instanceof ApiError ? e.message : "Error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleFeedbackReply = async (fb: CustomerFeedbackEntry) => {
+    const replyText = (replyDrafts[fb.id] ?? "").trim();
+    if (!replyText) return;
+    setBusy(`fb-reply-${fb.id}`);
+    try {
+      await api.updateAdminFeedback(
+        storeId,
+        fb.id,
+        {
+          status: "resolved",
+          admin_note: noteDrafts[fb.id] ?? fb.admin_note ?? "",
+          admin_reply: replyText,
+          send_notification: true,
+        },
+        token,
+      );
+      setReplyDrafts((p) => ({ ...p, [fb.id]: "" }));
+      onNotice({
+        tone: "ok",
+        text: isEn
+          ? "Reply sent to the customer's notifications!"
+          : "تم إرسال الرد وإشعار العميل به بنجاح!",
+      });
       await onRefresh();
     } catch (e) {
       onNotice({ tone: "danger", text: e instanceof ApiError ? e.message : "Error" });
@@ -284,7 +316,39 @@ export function AdminMonitoringSection({
                     </span>
                   </div>
                   <p className="text-sm font-semibold text-ink">{fb.message}</p>
+                  {fb.admin_reply && (
+                    <div className="rounded-xl border border-safe/30 bg-safe-soft/45 px-3 py-2 text-xs">
+                      <span className="font-extrabold text-safe">
+                        {isEn ? "Reply sent to customer:" : "الرد المُرسل للعميل:"}{" "}
+                      </span>
+                      <span className="text-ink">{fb.admin_reply}</span>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      value={replyDrafts[fb.id] ?? ""}
+                      onChange={(e) => setReplyDrafts((p) => ({ ...p, [fb.id]: e.target.value }))}
+                      placeholder={
+                        isEn
+                          ? "Reply to customer (sent to their notifications)..."
+                          : "رد للعميل (يصل في إشعاراته)..."
+                      }
+                      className="min-h-9 flex-1 rounded-lg border border-brand/35 bg-white px-2.5"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy === `fb-reply-${fb.id}` || !(replyDrafts[fb.id] ?? "").trim()}
+                      onClick={() => void handleFeedbackReply(fb)}
+                      className="min-h-9 rounded-lg bg-brand px-3.5 text-xs font-extrabold text-white hover:bg-brand-hover disabled:opacity-40"
+                    >
+                      {busy === `fb-reply-${fb.id}`
+                        ? "…"
+                        : isEn
+                          ? "Send Reply"
+                          : "إرسال الرد للعميل"}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       value={noteDrafts[fb.id] ?? fb.admin_note ?? ""}
                       onChange={(e) => setNoteDrafts((p) => ({ ...p, [fb.id]: e.target.value }))}

@@ -261,7 +261,7 @@ def submit_customer_feedback(
         RETURNING
             id, store_id, user_id, household_id, category, rating,
             message, page_path, contact_info, status, admin_note,
-            handled_by, created_at, updated_at
+            admin_reply, replied_at, handled_by, created_at, updated_at
         """,
         (
             payload.store_id,
@@ -305,7 +305,7 @@ def list_customer_feedback(
             cf.id, cf.store_id, cf.user_id, p.full_name AS user_name,
             cf.household_id, cf.category, cf.rating, cf.message,
             cf.page_path, cf.contact_info, cf.status, cf.admin_note,
-            cf.handled_by, cf.created_at, cf.updated_at
+            cf.admin_reply, cf.replied_at, cf.handled_by, cf.created_at, cf.updated_at
         FROM public.customer_feedback cf
         LEFT JOIN public.profiles p ON p.id = cf.user_id
         WHERE {where}
@@ -333,6 +333,12 @@ def update_customer_feedback(
     if "admin_note" in payload.model_fields_set:
         assignments.append("admin_note = %s")
         params.append(sanitize_log_text(payload.admin_note, 600) if payload.admin_note else None)
+    reply_clean: str | None = None
+    if "admin_reply" in payload.model_fields_set and payload.admin_reply and payload.admin_reply.strip():
+        reply_clean = sanitize_log_text(payload.admin_reply.strip(), 800)
+        assignments.append("admin_reply = %s")
+        params.append(reply_clean)
+        assignments.append("replied_at = now()")
 
     params.extend([feedback_id, store_id])
     row = conn.execute(
@@ -343,8 +349,21 @@ def update_customer_feedback(
         RETURNING
             id, store_id, user_id, household_id, category, rating,
             message, page_path, contact_info, status, admin_note,
-            handled_by, created_at, updated_at
+            admin_reply, replied_at, handled_by, created_at, updated_at
         """,
         tuple(params),
     ).fetchone()
+    if row and payload.send_notification and reply_clean and row.get("user_id"):
+        from app.services.crm import send_notification
+
+        send_notification(
+            conn,
+            user_id=row["user_id"],
+            household_id=row.get("household_id"),
+            store_id=store_id,
+            notification_type="feedback_reply",
+            title="رد من إدارة المتجر على ملاحظتك 💬",
+            body=reply_clean,
+            payload={"feedback_id": str(feedback_id)},
+        )
     return CustomerFeedbackOut.model_validate(row) if row else None

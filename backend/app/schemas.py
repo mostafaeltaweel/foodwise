@@ -808,6 +808,7 @@ class StoreFeatureFlags(_ReadModel):
     require_barcode_scan: bool = True
     enable_substitutions: bool = True
     require_manual_order_confirm: bool = True
+    enable_automated_offers: bool = True
     enable_cod: bool = True
     enable_instapay: bool = True
     enable_promo_banners: bool = True
@@ -889,6 +890,9 @@ class CartOut(_ReadModel):
     household_id: UUID
     items: list[CartItemOut] = Field(default_factory=list)
     subtotal_egp: Decimal = Decimal("0.00")
+    offer_discount_egp: Decimal = Decimal("0.00")
+    applied_offer_id: UUID | None = None
+    applied_offer_title: str | None = None
     delivery_fee_egp: Decimal = Decimal("0.00")
     estimated_total_egp: Decimal = Decimal("0.00")
 
@@ -1679,6 +1683,8 @@ class CustomerFeedbackOut(_ReadModel):
     contact_info: str | None = None
     status: FeedbackStatus
     admin_note: str | None = None
+    admin_reply: str | None = None
+    replied_at: datetime | None = None
     handled_by: UUID | None = None
     created_at: datetime
     updated_at: datetime
@@ -1687,6 +1693,8 @@ class CustomerFeedbackOut(_ReadModel):
 class CustomerFeedbackAdminUpdate(_StrictInput):
     status: FeedbackStatus | None = None
     admin_note: str | None = Field(default=None, max_length=600)
+    admin_reply: str | None = Field(default=None, max_length=800)
+    send_notification: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1802,3 +1810,131 @@ class BulkImportResultOut(BaseModel):
     applied_created: int = 0
     applied_updated: int = 0
     rows: list[BulkImportRowPreview] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# CRM, Notifications, Targeted & Automated Offers + Order Cancel (0003n)
+# ---------------------------------------------------------------------------
+class NotificationOut(_ReadModel):
+    id: UUID
+    user_id: UUID
+    household_id: UUID | None = None
+    store_id: UUID | None = None
+    order_id: UUID | None = None
+    notification_type: str
+    title: str
+    body: str
+    payload_json: dict[str, Any] = Field(default_factory=dict)
+    read_at: datetime | None = None
+    created_at: datetime
+
+
+class AdminNotificationSendRequest(_StrictInput):
+    target_user_id: UUID | None = None
+    customer_segment: CustomerSegment | None = None
+    title: str = Field(min_length=2, max_length=120)
+    body: str = Field(min_length=2, max_length=600)
+    notification_type: str = Field(default="admin_message", max_length=60)
+
+
+class CustomerCrmSummaryOut(_ReadModel):
+    user_id: UUID
+    full_name: str = ""
+    phone: str | None = None
+    customer_segment: CustomerSegment = "new"
+    computed_segment: CustomerSegment = "new"
+    orders_count: int = 0
+    delivered_count: int = 0
+    total_spent_egp: Decimal = Decimal("0.00")
+    last_order_at: datetime | None = None
+
+
+DiscountType = Literal["percent", "fixed"]
+AutomationTrigger = Literal["first_order_delivered", "nth_order_delivered", "winback_inactive"]
+
+
+class StoreOfferPromoCreate(_StrictInput):
+    target_user_id: UUID | None = None
+    customer_segment: CustomerSegment | None = None
+    store_offer_id: UUID | None = None
+    title_ar: str = Field(min_length=2, max_length=140)
+    title_en: str | None = Field(default=None, max_length=140)
+    discount_type: DiscountType
+    discount_value: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    min_order_egp: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), max_digits=12, decimal_places=2)
+    max_uses_per_user: int = Field(default=1, ge=1, le=100)
+    valid_days: int = Field(default=14, ge=1, le=365)
+    is_active: bool = True
+    notify_customers: bool = True
+
+
+class StoreOfferPromoUpdate(_StrictInput):
+    title_ar: str | None = Field(default=None, min_length=2, max_length=140)
+    is_active: bool | None = None
+    valid_until: datetime | None = None
+
+
+class StoreOfferPromoOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    target_user_id: UUID | None = None
+    target_user_name: str | None = None
+    customer_segment: CustomerSegment | None = None
+    store_offer_id: UUID | None = None
+    product_name_ar: str | None = None
+    title_ar: str | None = None
+    title_en: str | None = None
+    discount_type: DiscountType
+    discount_value: Decimal
+    min_order_egp: Decimal
+    max_uses_per_user: int = 1
+    valid_from: datetime
+    valid_until: datetime
+    is_active: bool
+    automation_rule_id: UUID | None = None
+    created_at: datetime
+
+
+class OfferAutomationCreate(_StrictInput):
+    name_ar: str = Field(min_length=2, max_length=140)
+    trigger_type: AutomationTrigger
+    trigger_threshold: int = Field(default=1, ge=1, le=500)
+    store_offer_id: UUID | None = None
+    discount_type: DiscountType
+    discount_value: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    min_order_egp: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), max_digits=12, decimal_places=2)
+    valid_days: int = Field(default=7, ge=1, le=180)
+    notif_title_ar: str = Field(min_length=2, max_length=120)
+    notif_body_ar: str = Field(min_length=2, max_length=400)
+    is_active: bool = True
+
+
+class OfferAutomationUpdate(_StrictInput):
+    name_ar: str | None = Field(default=None, min_length=2, max_length=140)
+    is_active: bool | None = None
+    discount_value: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    notif_title_ar: str | None = Field(default=None, min_length=2, max_length=120)
+    notif_body_ar: str | None = Field(default=None, min_length=2, max_length=400)
+
+
+class OfferAutomationOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    name_ar: str
+    trigger_type: AutomationTrigger
+    trigger_threshold: int
+    store_offer_id: UUID | None = None
+    product_name_ar: str | None = None
+    discount_type: DiscountType
+    discount_value: Decimal
+    min_order_egp: Decimal
+    valid_days: int
+    notif_title_ar: str
+    notif_body_ar: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class OrderCancelRequest(_StrictInput):
+    reason: str | None = Field(default=None, max_length=300)

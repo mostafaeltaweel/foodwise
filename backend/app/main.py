@@ -22,6 +22,7 @@ from app import db
 from app.auth import AuthenticatedUser, get_current_user
 from app.config import Settings, get_settings
 from app.schemas import (
+    AdminNotificationSendRequest,
     AdminProfitDashboardOut,
     AppErrorLogOut,
     AuditLogOut,
@@ -38,6 +39,7 @@ from app.schemas import (
     CopilotAskResponse,
     CustomerAddressCreate,
     CustomerAddressOut,
+    CustomerCrmSummaryOut,
     CustomerFeedbackAdminUpdate,
     CustomerFeedbackCreate,
     CustomerFeedbackOut,
@@ -62,6 +64,11 @@ from app.schemas import (
     MealPlanShoppingItemPriceUpdate,
     MealPlanUpdateRequest,
     NearExpiryBatchOut,
+    NotificationOut,
+    OfferAutomationCreate,
+    OfferAutomationOut,
+    OfferAutomationUpdate,
+    OrderCancelRequest,
     OrderDispatchRequest,
     OrderInventorySyncOut,
     OrderOut,
@@ -98,6 +105,9 @@ from app.schemas import (
     StoreInventoryReservationOut,
     StoreOfferAdminUpdate,
     StoreOfferCatalogUpdate,
+    StoreOfferPromoCreate,
+    StoreOfferPromoOut,
+    StoreOfferPromoUpdate,
     StoreProductCreate,
     StoreSettingsOut,
     StoreSettingsUpdate,
@@ -179,6 +189,7 @@ from app.services.units import UnverifiedUnitConversionError
 from app.services.commerce import (
     AddressNotFoundError,
     CommerceError,
+    cancel_customer_order,
     checkout_open_cart,
     create_address,
     delete_address,
@@ -217,6 +228,7 @@ from app.services.store_ops import (
     StoreOpsError,
     StoreOpsForbiddenError,
     StoreOpsNotFoundError,
+    cancel_store_order,
     complete_order_packing,
     confirm_prepaid_order,
     confirm_store_order,
@@ -233,6 +245,22 @@ from app.services.store_ops import (
     verify_and_allocate_item_fefo,
 )
 from app.services.bulk_catalog import preview_or_apply_bulk_import
+from app.services.crm import (
+    create_admin_offer,
+    create_offer_automation,
+    delete_admin_offer,
+    delete_offer_automation,
+    list_admin_offers,
+    list_eligible_offers_for_customer,
+    list_my_notifications,
+    list_offer_automations,
+    list_store_customers_crm,
+    mark_all_notifications_read,
+    mark_notification_read,
+    send_admin_notification,
+    update_admin_offer,
+    update_offer_automation,
+)
 from app.services.admin_bi import (
     _get_actor_permissions,
     add_store_staff,
@@ -2684,6 +2712,250 @@ def create_app(
                 content_base64=payload.content_base64,
                 dry_run=payload.dry_run,
             )
+
+    # ------------------------------------------------------------------
+    # CRM, Notifications, Targeted & Automated Offers + Order Cancel (0003n)
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/notifications", response_model=list[NotificationOut], tags=["crm"])
+    def get_my_notifications(
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 40,
+    ) -> list[NotificationOut]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return list_my_notifications(conn, user_id=user.id, limit=limit)
+
+    @app.post("/api/v1/notifications/{notification_id}/read", tags=["crm"])
+    def post_mark_notification_read(
+        notification_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, bool]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return {"updated": mark_notification_read(conn, user_id=user.id, notification_id=notification_id)}
+
+    @app.post("/api/v1/notifications/read-all", tags=["crm"])
+    def post_mark_all_notifications_read(
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, int]:
+        with db.rls_transaction(user_id=user.id, pool=pool) as conn:
+            return {"updated": mark_all_notifications_read(conn, user_id=user.id)}
+
+    @app.get("/api/v1/stores/{store_id}/my-offers", tags=["crm"])
+    def get_my_store_offers(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[dict[str, Any]]:
+        with db.backend_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_eligible_offers_for_customer(conn, store_id=store_id, user_id=user.id)
+
+    @app.post("/api/v1/households/{household_id}/orders/{order_id}/cancel", tags=["storefront"])
+    def post_cancel_customer_order(
+        household_id: UUID,
+        order_id: UUID,
+        payload: OrderCancelRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.backend_write_transaction(user_id=user.id, pool=pool) as conn:
+            return cancel_customer_order(
+                conn,
+                household_id=household_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                reason=payload.reason,
+            )
+
+    @app.post("/api/v1/stores/{store_id}/picker/orders/{order_id}/cancel", tags=["store_ops"])
+    def post_cancel_store_order(
+        store_id: UUID,
+        order_id: UUID,
+        payload: OrderCancelRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return cancel_store_order(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                reason=payload.reason,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/customers",
+        response_model=list[CustomerCrmSummaryOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_customers(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        segment: Annotated[str | None, Query(max_length=20)] = None,
+    ) -> list[CustomerCrmSummaryOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            return list_store_customers_crm(conn, store_id=store_id, segment=segment)
+
+    @app.post("/api/v1/stores/{store_id}/admin/notifications/send", tags=["admin_bi"])
+    def post_admin_send_notification(
+        store_id: UUID,
+        payload: AdminNotificationSendRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, int]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            role, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            return send_admin_notification(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                actor_role=role,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/offers-promo",
+        response_model=list[StoreOfferPromoOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_promo_offers(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StoreOfferPromoOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return list_admin_offers(conn, store_id=store_id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/offers-promo",
+        response_model=StoreOfferPromoOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_promo_offer(
+        store_id: UUID,
+        payload: StoreOfferPromoCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreOfferPromoOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            role, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return create_admin_offer(
+                conn, store_id=store_id, actor_user_id=user.id, actor_role=role, payload=payload
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/offers-promo/{offer_id}",
+        response_model=StoreOfferPromoOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_promo_offer(
+        store_id: UUID,
+        offer_id: UUID,
+        payload: StoreOfferPromoUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreOfferPromoOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            role, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return update_admin_offer(
+                conn, store_id=store_id, actor_user_id=user.id, actor_role=role, offer_id=offer_id, payload=payload
+            )
+
+    @app.delete("/api/v1/stores/{store_id}/admin/offers-promo/{offer_id}", tags=["admin_bi"])
+    def delete_admin_promo_offer(
+        store_id: UUID,
+        offer_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return delete_admin_offer(conn, store_id=store_id, offer_id=offer_id)
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/automations",
+        response_model=list[OfferAutomationOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_automations(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[OfferAutomationOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return list_offer_automations(conn, store_id=store_id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/automations",
+        response_model=OfferAutomationOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_automation(
+        store_id: UUID,
+        payload: OfferAutomationCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> OfferAutomationOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            role, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return create_offer_automation(
+                conn, store_id=store_id, actor_user_id=user.id, actor_role=role, payload=payload
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/automations/{rule_id}",
+        response_model=OfferAutomationOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_automation(
+        store_id: UUID,
+        rule_id: UUID,
+        payload: OfferAutomationUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> OfferAutomationOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return update_offer_automation(conn, store_id=store_id, rule_id=rule_id, payload=payload)
+
+    @app.delete("/api/v1/stores/{store_id}/admin/automations/{rule_id}", tags=["admin_bi"])
+    def delete_admin_automation(
+        store_id: UUID,
+        rule_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not (perms.can_edit_prices or perms.can_manage_staff):
+                raise StoreOpsForbiddenError("Missing permission")
+            return delete_offer_automation(conn, store_id=store_id, rule_id=rule_id)
 
     return app
 

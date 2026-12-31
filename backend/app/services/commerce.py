@@ -30,6 +30,11 @@ from app.schemas import (
     PublicStoreOut,
     StoreFeatureFlags,
 )
+from app.services.crm import (
+    compute_best_offer_discount,
+    list_eligible_offers_for_customer,
+    send_notification,
+)
 from app.services.observability import log_transaction_event
 from app.services.store_inventory import reserve_checkout_inventory
 from app.services.units import (
@@ -297,22 +302,42 @@ def get_open_cart(
         )
 
     store_cfg = _get_store_public_config(conn, store_id)
+    applied_offer_id: UUID | None = None
+    applied_offer_title: str | None = None
+    offer_discount = Decimal("0.00")
+    if items:
+        try:
+            eligible_offers = list_eligible_offers_for_customer(conn, store_id=store_id, user_id=user_id)
+            best_offer, offer_discount = compute_best_offer_discount(
+                eligible_offers,
+                [{"store_offer_id": i.store_offer_id, "line_total_egp": i.line_total_egp} for i in items],
+                subtotal,
+            )
+            if best_offer is not None and offer_discount > Decimal("0.00"):
+                applied_offer_id = best_offer.get("id")
+                applied_offer_title = best_offer.get("title_ar") or best_offer.get("title_en") or "عرض خاص"
+        except Exception:
+            offer_discount = Decimal("0.00")
+    net_after_offer = max(Decimal("0.00"), subtotal - offer_discount).quantize(_QUANT)
     effective_fee = (
         _effective_delivery_fee(
-            subtotal,
+            net_after_offer,
             store_cfg["delivery_fee_egp"],
             store_cfg["free_delivery_threshold_egp"],
         )
         if items
         else Decimal("0.00")
     )
-    total = (subtotal + effective_fee).quantize(_QUANT) if items else Decimal("0.00")
+    total = (net_after_offer + effective_fee).quantize(_QUANT) if items else Decimal("0.00")
     return CartOut(
         cart_id=cart_row["id"],
         store_id=store_id,
         household_id=household_id,
         items=items,
         subtotal_egp=subtotal.quantize(_QUANT),
+        offer_discount_egp=offer_discount.quantize(_QUANT),
+        applied_offer_id=applied_offer_id,
+        applied_offer_title=applied_offer_title,
         delivery_fee_egp=effective_fee,
         estimated_total_egp=total,
     )
@@ -518,12 +543,43 @@ def checkout_open_cart(
         raise CommerceError(
             f"الحد الأدنى للطلب هو {store_cfg['min_order_egp']} ج.م (سلتك الحالية: {net_subtotal} ج.م)."
         )
+    applied_offer: dict[str, Any] | None = None
+    order_discount = Decimal("0.00")
+    try:
+        conn.execute("SAVEPOINT fw_offer_check")
+        eligible_offers = list_eligible_offers_for_customer(
+            conn, store_id=store_id, user_id=actor_user_id
+        )
+        best_o, best_d = compute_best_offer_discount(
+            eligible_offers,
+            [
+                {
+                    "store_offer_id": it["store_offer_id"],
+                    "line_total_egp": (it["unit_price_egp"] * it["qty"] - it["item_discount_egp"]).quantize(_QUANT),
+                }
+                for it in prepared_items
+            ],
+            net_subtotal,
+        )
+        if best_o is not None and best_d > Decimal("0.00"):
+            applied_offer = dict(best_o)
+            order_discount = best_d
+        conn.execute("RELEASE SAVEPOINT fw_offer_check")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fw_offer_check")
+        except Exception:
+            pass
+        applied_offer = None
+        order_discount = Decimal("0.00")
+
+    net_after_offer = max(Decimal("0.00"), net_subtotal - order_discount).quantize(_QUANT)
     delivery_fee = _effective_delivery_fee(
-        net_subtotal,
+        net_after_offer,
         store_cfg["delivery_fee_egp"],
         store_cfg["free_delivery_threshold_egp"],
     )
-    payable_total = (net_subtotal + delivery_fee).quantize(
+    payable_total = (net_after_offer + delivery_fee).quantize(
         _QUANT, rounding=ROUND_HALF_UP
     )
     cairo_date = datetime.now(_CAIRO_TZ).strftime("%Y%m%d")
@@ -551,7 +607,7 @@ def checkout_open_cart(
             address_snapshot_json, payment_method, gross_sales_egp,
             order_discount_egp, customer_delivery_fee_egp, payable_total_egp
         )
-        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, 0.00, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)
         RETURNING
             id, order_number, store_id, household_id, status, payment_method,
             gross_sales_egp, order_discount_egp, customer_delivery_fee_egp,
@@ -566,6 +622,7 @@ def checkout_open_cart(
             json.dumps(snapshot),
             payload.payment_method,
             gross_sales.quantize(_QUANT),
+            order_discount.quantize(_QUANT),
             delivery_fee,
             payable_total,
         ),
@@ -635,6 +692,35 @@ def checkout_open_cart(
         WHERE id = %s
         """,
         (cart_id,),
+    )
+    if applied_offer is not None and order_discount > Decimal("0.00"):
+        try:
+            conn.execute("SAVEPOINT fw_redemption")
+            conn.execute(
+                """
+                INSERT INTO public.offer_redemptions (
+                    offer_id, store_id, user_id, order_id, discount_applied_egp
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (offer_id, order_id) DO NOTHING
+                """,
+                (applied_offer["id"], store_id, actor_user_id, order_id, order_discount),
+            )
+            conn.execute("RELEASE SAVEPOINT fw_redemption")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT fw_redemption")
+            except Exception:
+                pass
+    send_notification(
+        conn,
+        user_id=actor_user_id,
+        household_id=household_id,
+        store_id=store_id,
+        order_id=order_id,
+        notification_type="order_status",
+        title=f"تم استلام طلبك {order_number}",
+        body="طلبك الآن بانتظار تأكيد المخزن قبل بدء التحضير.",
     )
     log_transaction_event(
         conn,
@@ -775,6 +861,69 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
         )
         for row in order_rows
     ]
+
+
+def cancel_customer_order(
+    conn: Any,
+    *,
+    household_id: UUID,
+    actor_user_id: UUID,
+    order_id: UUID,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Allow order owner to cancel pending/confirmed orders and release provisional holds."""
+    order = conn.execute(
+        """
+        SELECT id, store_id, customer_id, order_number, status
+        FROM public.orders
+        WHERE id = %s AND household_id = %s AND customer_id = %s
+        FOR UPDATE
+        """,
+        (order_id, household_id, actor_user_id),
+    ).fetchone()
+    if order is None:
+        raise CommerceError("الطلب غير موجود أو لا تملك صلاحية إلغائه.")
+    if order["status"] not in ("pending", "confirmed"):
+        raise CommerceError("لا يمكن إلغاء الطلب بعد بدء التحضير.")
+
+    resvs = conn.execute(
+        """
+        UPDATE public.inventory_reservations
+        SET status = 'released'
+        WHERE order_id = %s AND status = 'reserved'
+        RETURNING store_offer_id, qty
+        """,
+        (order_id,),
+    ).fetchall()
+    for rv in resvs:
+        conn.execute(
+            "UPDATE public.store_offers SET reserved_qty = greatest(0, reserved_qty - %s) WHERE id = %s AND store_id = %s",
+            (int(rv["qty"]), rv["store_offer_id"], order["store_id"]),
+        )
+    conn.execute(
+        "UPDATE public.orders SET status = 'cancelled' WHERE id = %s AND customer_id = %s",
+        (order_id, actor_user_id),
+    )
+    send_notification(
+        conn,
+        user_id=actor_user_id,
+        household_id=household_id,
+        store_id=order["store_id"],
+        order_id=order_id,
+        notification_type="order_status",
+        title=f"تم إلغاء طلبك {order['order_number']}",
+        body=(reason or "تم إلغاء الطلب بنجاح وتحرير المنتجات المحجوزة.").strip(),
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.cancelled",
+        user_id=actor_user_id,
+        household_id=household_id,
+        store_id=order["store_id"],
+        order_id=order_id,
+        details={"by": "customer", "reason": reason or ""},
+    )
+    return {"order_id": str(order_id), "status": "cancelled"}
 
 
 def _resolve_ingredient_for_product(conn: Any, name_ar: str | None, name_en: str | None) -> dict[str, Any] | None:
