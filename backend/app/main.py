@@ -240,8 +240,11 @@ class InventoryDeductionOut(BaseModel):
 
 
 def get_db_pool() -> Any:
-    """FastAPI dependency returning the active DB pool (overridable in tests)."""
-    return db.get_pool()
+    """FastAPI dependency returning the active DB pool (lazy-initializes on serverless if needed)."""
+    try:
+        return db.get_pool()
+    except RuntimeError:
+        return db.init_pool()
 
 
 def get_optional_user(
@@ -443,6 +446,14 @@ def create_app(
         expose_headers=["Retry-After"],
     )
     _register_exception_handlers(app)
+
+    @app.get("/", tags=["system"])
+    def service_root() -> dict[str, str]:
+        return {
+            "service": "FoodWise AI API",
+            "status": "ok",
+            "health": "/health",
+        }
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health_check(

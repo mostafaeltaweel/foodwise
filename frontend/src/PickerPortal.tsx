@@ -27,8 +27,11 @@ interface PickerPortalProps {
   lang: Lang;
   token: string | null;
   stores: PublicStore[];
+  storesState: "loading" | "ready" | "error";
+  backendState: "warming" | "ready" | "down";
   memberships: StaffMembership[];
   hasActiveAdmin: boolean | null;
+  onRetryConnection: () => void;
   onToggleLang: () => void;
   onNavigate: (path: "/" | "/picker" | "/admin") => void;
   onOpenAccount: () => void;
@@ -53,8 +56,11 @@ export function PickerPortal({
   lang,
   token,
   stores,
+  storesState,
+  backendState,
   memberships,
   hasActiveAdmin,
+  onRetryConnection,
   onToggleLang,
   onNavigate,
   onOpenAccount,
@@ -489,6 +495,32 @@ export function PickerPortal({
           >
             {isEn ? "Go to Sign In" : "تسجيل الدخول"}
           </button>
+        </section>
+      ) : !activeMembership && (storesState === "error" || backendState === "down") ? (
+        <section className="fw-card mx-auto w-full max-w-xl space-y-4 border-danger/30 p-8 text-center">
+          <StoreIcon className="mx-auto h-10 w-10 text-danger" />
+          <h2 className="text-xl font-extrabold text-ink">
+            {isEn ? "Cannot reach the backend server" : "تعذّر الاتصال بالخادم حاليًا"}
+          </h2>
+          <p className="text-sm text-muted">
+            {isEn
+              ? "The API server did not respond. Verify the backend deployment or retry."
+              : "لم يستجب خادم الـ API حاليًا. تأكد من تشغيل الخادم ثم أعد المحاولة."}
+          </p>
+          <button
+            type="button"
+            onClick={onRetryConnection}
+            className="min-h-11 rounded-xl bg-brand px-6 text-sm font-bold text-white hover:bg-brand-hover"
+          >
+            {isEn ? "Retry Connection" : "إعادة المحاولة"}
+          </button>
+        </section>
+      ) : !activeMembership && storesState === "loading" ? (
+        <section className="fw-card mx-auto w-full max-w-xl space-y-4 p-8 text-center">
+          <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-brand border-t-transparent" />
+          <p className="text-sm font-bold text-muted">
+            {isEn ? "Checking store queue & permissions..." : "جاري التحقق من طابور المتجر والصلاحيات…"}
+          </p>
         </section>
       ) : !activeMembership ? (
         <section className="fw-card mx-auto w-full max-w-xl space-y-4 p-8 text-center">

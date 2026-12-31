@@ -393,6 +393,17 @@ def test_store_ops_and_admin_routes_require_auth() -> None:
         assert resp.status_code == 401, f"{method} {url} returned {resp.status_code}"
 
 
+def test_service_root_returns_ok() -> None:
+    client = _make_client()
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "service": "FoodWise AI API",
+        "status": "ok",
+        "health": "/health",
+    }
+
+
 def test_bootstrap_status_route_public_response() -> None:
     store_id = uuid4()
     fake_conn = MagicMock()

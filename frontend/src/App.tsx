@@ -4048,6 +4048,7 @@ export default function App() {
   const warm = useBackendWarmup();
   const [portalPath, setPortalPath] = useState<PortalPath>(() => readPortalPath());
   const [stores, setStores] = useState<PublicStore[]>([]);
+  const [storesState, setStoresState] = useState<"loading" | "ready" | "error">("loading");
   const [staffMemberships, setStaffMemberships] = useState<StaffMembership[]>([]);
   const [hasActiveAdmin, setHasActiveAdmin] = useState<boolean | null>(null);
   const [tab, setTab] = useState<Tab>("copilot");
@@ -4063,27 +4064,23 @@ export default function App() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .stores()
-      .then((list) => {
-        if (cancelled) return;
-        setStores(list);
-        if (list[0]) {
-          api
-            .storeBootstrapStatus(list[0].id)
-            .then((st) => {
-              if (!cancelled) setHasActiveAdmin(st.has_active_admin);
-            })
-            .catch(() => undefined);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+  const loadStoresAndBootstrap = useCallback(async () => {
+    setStoresState("loading");
+    try {
+      const list = await api.stores();
+      setStores(list);
+      if (list[0]) {
+        const st = await api.storeBootstrapStatus(list[0].id);
+        setHasActiveAdmin(st.has_active_admin);
+      }
+      setStoresState("ready");
+    } catch {
+      setStoresState("error");
+    }
   }, []);
+  useEffect(() => {
+    void loadStoresAndBootstrap();
+  }, [loadStoresAndBootstrap]);
   const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
   const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
@@ -4727,8 +4724,11 @@ export default function App() {
         lang={lang}
         token={token}
         stores={stores}
+        storesState={storesState}
+        backendState={warm}
         memberships={staffMemberships}
         hasActiveAdmin={hasActiveAdmin}
+        onRetryConnection={() => void loadStoresAndBootstrap()}
         onToggleLang={toggleLang}
         onNavigate={navigatePortal}
         onOpenAccount={() => {
@@ -4745,8 +4745,11 @@ export default function App() {
         lang={lang}
         token={token}
         stores={stores}
+        storesState={storesState}
+        backendState={warm}
         memberships={staffMemberships}
         hasActiveAdmin={hasActiveAdmin}
+        onRetryConnection={() => void loadStoresAndBootstrap()}
         onBootstrapCompleted={(membership) => {
           setStaffMemberships((prev) => [...prev.filter((m) => m.id !== membership.id), membership]);
           setHasActiveAdmin(true);
