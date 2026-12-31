@@ -404,6 +404,39 @@ def test_service_root_returns_ok() -> None:
     }
 
 
+def test_system_config_check_never_leaks_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.main as main_mod
+
+    # Valid config returns config_ready=True and contains zero secret strings
+    monkeypatch.setattr(main_mod, "get_settings", _fake_settings)
+    client = _make_client()
+    ok_resp = client.get("/api/v1/system/config-check")
+    assert ok_resp.status_code == 200
+    ok_body = ok_resp.json()
+    assert ok_body == {
+        "config_ready": True,
+        "app_env": "development",
+        "timezone": "Africa/Cairo",
+        "cors_origins_count": 1,
+        "missing_or_invalid_fields": [],
+    }
+    assert "test-pass" not in ok_resp.text
+    assert "test-anon-key" not in ok_resp.text
+
+    # Invalid/missing config returns field names only (never crashes with 500)
+    def _raise_missing() -> Settings:
+        return Settings(_env_file=None)  # type: ignore[call-arg]
+
+    monkeypatch.setattr(main_mod, "get_settings", _raise_missing)
+    bad_resp = client.get("/api/v1/system/config-check")
+    assert bad_resp.status_code == 200
+    bad_body = bad_resp.json()
+    assert bad_body["config_ready"] is False
+    assert "database_url" in bad_body["missing_or_invalid_fields"]
+    assert "supabase_url" in bad_body["missing_or_invalid_fields"]
+    assert "supabase_anon_key" in bad_body["missing_or_invalid_fields"]
+
+
 def test_bootstrap_status_route_public_response() -> None:
     store_id = uuid4()
     fake_conn = MagicMock()

@@ -7,6 +7,7 @@ Every user-scoped route authenticates via `get_current_user` and executes inside
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+import os
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -423,7 +424,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        if manage_pool:
+        # On Vercel serverless, initialize the DB pool lazily in `get_db_pool()`
+        # so cold starts and non-DB routes never crash ASGI startup with 500.
+        if manage_pool and not os.getenv("VERCEL"):
             db.init_pool()
         try:
             yield
@@ -454,6 +457,31 @@ def create_app(
             "status": "ok",
             "health": "/health",
         }
+
+    @app.get("/api/v1/system/config-check", tags=["system"])
+    def system_config_check() -> dict[str, Any]:
+        """Report whether required settings validate (field names only, never secret values)."""
+        try:
+            cfg = get_settings()
+            return {
+                "config_ready": True,
+                "app_env": cfg.app_env,
+                "timezone": cfg.default_timezone,
+                "cors_origins_count": len(cfg.cors_origins),
+                "missing_or_invalid_fields": [],
+            }
+        except ValidationError as exc:
+            fields = sorted(
+                {
+                    ".".join(str(part) for part in err.get("loc", ()))
+                    for err in exc.errors()
+                    if err.get("loc")
+                }
+            )
+            return {
+                "config_ready": False,
+                "missing_or_invalid_fields": fields,
+            }
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health_check(
