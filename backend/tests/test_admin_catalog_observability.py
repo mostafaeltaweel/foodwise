@@ -120,3 +120,68 @@ def test_simple_stock_mode_reserves_without_batches() -> None:
     conn_short = _SimpleConn(on_hand=1)
     with pytest.raises(InsufficientSellableInventoryError):
         reserve_checkout_inventory(conn_short, actor_user_id=actor_id, order_id=order_id, enable_fefo_batches=False)
+
+
+def test_new_routes_smoke_without_type_or_import_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.auth import AuthenticatedUser
+
+    fake_conn = MagicMock()
+
+    @contextmanager
+    def _fake_tx(*_args: Any, **_kwargs: Any):
+        yield fake_conn
+
+    store_id = uuid4()
+    admin_user = AuthenticatedUser(id=uuid4(), email="admin@test.local")
+
+    app = main.create_app(manage_pool=False, cors_origins=["https://foodwise.mostafa-eltaweel000.workers.dev"])
+    app.dependency_overrides[main.get_db_pool] = lambda: object()
+    app.dependency_overrides[main.get_current_user] = lambda: admin_user
+
+    monkeypatch.setattr(main.db, "db_transaction", _fake_tx)
+    monkeypatch.setattr(main.db, "ops_write_transaction", _fake_tx)
+    monkeypatch.setattr(main, "list_public_store_banners", lambda _c, **_k: [])
+    monkeypatch.setattr(main, "record_app_error", lambda **_k: None)
+    monkeypatch.setattr(
+        main,
+        "submit_customer_feedback",
+        lambda _c, **_k: {
+            "id": uuid4(),
+            "store_id": store_id,
+            "user_id": None,
+            "user_name": None,
+            "household_id": None,
+            "category": "general",
+            "rating": 5,
+            "message": "smoke ok",
+            "page_path": "/",
+            "contact_info": None,
+            "status": "new",
+            "admin_note": None,
+            "handled_by": None,
+            "created_at": datetime.now(timezone.utc),
+            "updated_at": datetime.now(timezone.utc),
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.admin_bi._get_actor_permissions",
+        lambda _c, _s, _u: ("store_admin", main.StaffPermissionsOut(can_manage_staff=True, can_view_costs=True, can_edit_prices=True) if hasattr(main, "StaffPermissionsOut") else type("P", (), {"can_manage_staff": True})()),
+    )
+    monkeypatch.setattr(main, "list_transactions_log", lambda _c, **_k: [])
+    monkeypatch.setattr(main, "list_app_error_logs", lambda _c, **_k: [])
+    monkeypatch.setattr(main, "list_customer_feedback", lambda _c, **_k: [])
+
+    client = TestClient(app)
+    assert client.get(f"/api/v1/stores/{store_id}/banners").status_code == 200
+    assert client.post("/api/v1/telemetry/client-error", json={"endpoint_or_path": "/", "message": "test"}).status_code == 202
+    assert client.post("/api/v1/feedback", json={"category": "general", "rating": 5, "message": "smoke ok"}).status_code == 201
+    assert client.get(f"/api/v1/stores/{store_id}/admin/transactions").status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/admin/error-logs").status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/admin/feedback").status_code == 200
+

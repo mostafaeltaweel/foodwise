@@ -2151,7 +2151,7 @@ def create_app(
         request: Request,
         pool: Annotated[Any, Depends(get_db_pool)],
     ) -> list[StoreBannerOut]:
-        enforce_ip_rate_limit(storefront_limiter, request, "public_banners")
+        enforce_ip_rate_limit(request, storefront_limiter, scope="public_banners")
         with db.db_transaction(pool=pool) as conn:
             return list_public_store_banners(conn, store_id=store_id)
 
@@ -2276,7 +2276,7 @@ def create_app(
         request: Request,
         user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
     ) -> dict[str, bool]:
-        enforce_ip_rate_limit(telemetry_limiter, request, "client_error")
+        enforce_ip_rate_limit(request, telemetry_limiter, scope="client_error")
         record_app_error(
             source="frontend",
             severity=payload.severity,
@@ -2303,7 +2303,7 @@ def create_app(
         pool: Annotated[Any, Depends(get_db_pool)],
         user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
     ) -> CustomerFeedbackOut:
-        enforce_ip_rate_limit(feedback_limiter, request, "customer_feedback")
+        enforce_ip_rate_limit(request, feedback_limiter, scope="customer_feedback")
         with db.backend_write_transaction(
             user_id=user.id if user else UUID(int=0),
             pool=pool,
@@ -2328,7 +2328,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
     ) -> list[TransactionLogOut]:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
@@ -2351,7 +2351,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
     ) -> list[AppErrorLogOut]:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
@@ -2377,7 +2377,7 @@ def create_app(
         is_resolved: bool = True,
     ) -> AppErrorLogOut:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
@@ -2404,7 +2404,7 @@ def create_app(
         older_than_days: Annotated[int, Query(ge=1, le=365)] = 30,
     ) -> dict[str, int]:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
@@ -2425,7 +2425,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
     ) -> list[CustomerFeedbackOut]:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
@@ -2447,7 +2447,7 @@ def create_app(
         pool: Annotated[Any, Depends(get_db_pool)],
     ) -> CustomerFeedbackOut:
         with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-            from app.services.store_ops import _get_actor_permissions
+            from app.services.admin_bi import _get_actor_permissions
 
             _, perms = _get_actor_permissions(conn, store_id, user.id)
             if not perms.can_manage_staff:
