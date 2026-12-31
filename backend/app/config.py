@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -31,8 +31,12 @@ class Settings(BaseSettings):
     db_pool_max_size: int = Field(default=10, ge=1, le=50)
 
     # Supabase credentials (SecretStr masks secrets in logs and stack traces)
-    supabase_url: AnyHttpUrl
-    supabase_anon_key: SecretStr
+    supabase_url: AnyHttpUrl = Field(
+        validation_alias=AliasChoices("supabase_url", "vite_supabase_url")
+    )
+    supabase_anon_key: SecretStr = Field(
+        validation_alias=AliasChoices("supabase_anon_key", "vite_supabase_anon_key")
+    )
     # Strictly server-side; optional until privileged admin/worker flows need it
     supabase_service_role_key: SecretStr | None = None
 

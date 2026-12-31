@@ -23,6 +23,8 @@ def clean_settings_env(monkeypatch: pytest.MonkeyPatch):
     """Isolate tests from host env vars and lru_cache state."""
     for field_name in Settings.model_fields:
         monkeypatch.delenv(field_name.upper(), raising=False)
+    monkeypatch.delenv("VITE_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("VITE_SUPABASE_ANON_KEY", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -80,6 +82,25 @@ def test_settings_rejects_missing_required_fields(missing_key: str) -> None:
 def test_settings_rejects_invalid_values(overrides: dict) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{**BASE_ENV, **overrides})
+
+
+def test_settings_accepts_vite_supabase_env_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", BASE_ENV["database_url"])
+    monkeypatch.setenv("VITE_SUPABASE_URL", "https://vite-fallback.supabase.co")
+    monkeypatch.setenv("VITE_SUPABASE_ANON_KEY", "vite-anon-key")
+
+    fallback = Settings(_env_file=None)
+    assert str(fallback.supabase_url) == "https://vite-fallback.supabase.co/"
+    assert fallback.supabase_anon_key.get_secret_value() == "vite-anon-key"
+
+    # Explicit SUPABASE_* always takes precedence over VITE_SUPABASE_*
+    monkeypatch.setenv("SUPABASE_URL", "https://primary.supabase.co")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "primary-anon-key")
+    primary = Settings(_env_file=None)
+    assert str(primary.supabase_url) == "https://primary.supabase.co/"
+    assert primary.supabase_anon_key.get_secret_value() == "primary-anon-key"
 
 
 def test_env_example_matches_settings_schema() -> None:
