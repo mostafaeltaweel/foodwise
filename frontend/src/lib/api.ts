@@ -308,12 +308,20 @@ export interface HouseholdMemberProfileUpdateInput {
 }
 
 export type PaymentMethod = "cod" | "instapay" | "wallet";
-export type OrderStatus = "pending" | "confirmed" | "picking" | "packed" | "cancelled";
+export type OrderStatus =
+  | "pending"
+  | "confirmed"
+  | "picking"
+  | "packed"
+  | "out_for_delivery"
+  | "delivered"
+  | "cancelled";
 
 export interface StoreFeatureFlags {
   enable_fefo_batches: boolean;
   require_barcode_scan: boolean;
   enable_substitutions: boolean;
+  require_manual_order_confirm: boolean;
   enable_cod: boolean;
   enable_instapay: boolean;
   enable_promo_banners: boolean;
@@ -327,6 +335,7 @@ export const DEFAULT_STORE_FEATURE_FLAGS: StoreFeatureFlags = {
   enable_fefo_batches: true,
   require_barcode_scan: true,
   enable_substitutions: true,
+  require_manual_order_confirm: true,
   enable_cod: true,
   enable_instapay: true,
   enable_promo_banners: true,
@@ -441,6 +450,10 @@ export interface OrderOut {
   order_discount_egp: string;
   customer_delivery_fee_egp: string;
   payable_total_egp: string;
+  dispatched_at?: string | null;
+  delivered_at?: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
   created_at: string;
   items: CustomerOrderItemOut[];
   reservations_count: number;
@@ -835,8 +848,91 @@ export interface PickerOrder {
   confirmed_at: string | null;
   picking_started_at: string | null;
   packed_at: string | null;
+  dispatched_at?: string | null;
+  delivered_at?: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
   created_at: string;
   items: PickerOrderItem[];
+}
+
+export type ExpenseCategory =
+  | "payroll"
+  | "rent"
+  | "utilities"
+  | "packaging"
+  | "marketing"
+  | "maintenance"
+  | "delivery"
+  | "other";
+export type ExpensePaymentMethod = "cash" | "bank_transfer" | "instapay" | "petty_cash";
+export type PurchasePaymentStatus = "paid" | "partial" | "credit";
+
+export interface StoreExpense {
+  id: string;
+  store_id: string;
+  category: ExpenseCategory;
+  title: string;
+  payee_name: string | null;
+  amount_egp: string;
+  expense_date: string;
+  payment_method: ExpensePaymentMethod;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface SupplierPurchase {
+  id: string;
+  store_id: string;
+  store_offer_id: string | null;
+  product_name_snapshot: string;
+  supplier_name: string;
+  invoice_number: string | null;
+  qty: number;
+  unit_cost_egp: string;
+  total_cost_egp: string;
+  purchase_date: string;
+  expires_at: string | null;
+  payment_status: PurchasePaymentStatus;
+  paid_amount_egp: string;
+  batch_id: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface StoreFinanceSummary {
+  store_id: string;
+  days: number;
+  total_payroll_egp: string;
+  total_other_expenses_egp: string;
+  total_expenses_egp: string;
+  total_purchases_egp: string;
+  purchases_cash_paid_egp: string;
+  purchases_credit_due_egp: string;
+}
+
+export interface BulkImportRowPreview {
+  row_number: number;
+  action: "create" | "update" | "error";
+  name_ar: string;
+  barcode: string | null;
+  price_egp: string | null;
+  cost_price_egp: string | null;
+  initial_qty: number;
+  image_url: string | null;
+  error: string | null;
+}
+
+export interface BulkImportResult {
+  dry_run: boolean;
+  total_rows: number;
+  valid_rows: number;
+  new_count: number;
+  update_count: number;
+  error_count: number;
+  applied_created: number;
+  applied_updated: number;
+  rows: BulkImportRowPreview[];
 }
 
 export interface SafeSubstituteCandidate {
@@ -1962,6 +2058,119 @@ export const api = {
     request<CustomerFeedbackEntry>(
       `/api/v1/stores/${encodeURIComponent(storeId)}/admin/feedback/${encodeURIComponent(feedbackId)}`,
       { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  confirmStoreOrder: (
+    storeId: string,
+    orderId: string,
+    externalReference: string | null,
+    token: string,
+  ) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/picker/orders/${encodeURIComponent(orderId)}/confirm`,
+      { method: "POST", body: JSON.stringify({ external_reference: externalReference }) },
+      token,
+    ),
+  dispatchStoreOrder: (
+    storeId: string,
+    orderId: string,
+    payload: { driver_name?: string | null; driver_phone?: string | null },
+    token: string,
+  ) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/picker/orders/${encodeURIComponent(orderId)}/dispatch`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  deliverStoreOrder: (storeId: string, orderId: string, token: string) =>
+    request<{ order_id: string; status: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/picker/orders/${encodeURIComponent(orderId)}/deliver`,
+      { method: "POST" },
+      token,
+    ),
+  adminFinanceSummary: (storeId: string, days: number, token: string) =>
+    request<StoreFinanceSummary>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/finance-summary?days=${days}`,
+      {},
+      token,
+    ),
+  adminExpenses: (storeId: string, token: string, days = 90) =>
+    request<StoreExpense[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/expenses?days=${days}`,
+      {},
+      token,
+    ),
+  createAdminExpense: (
+    storeId: string,
+    payload: {
+      category: ExpenseCategory;
+      title: string;
+      payee_name?: string | null;
+      amount_egp: string;
+      expense_date?: string | null;
+      payment_method: ExpensePaymentMethod;
+      notes?: string | null;
+    },
+    token: string,
+  ) =>
+    request<StoreExpense>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/expenses`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteAdminExpense: (storeId: string, expenseId: string, token: string) =>
+    request<{ deleted: boolean }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/expenses/${encodeURIComponent(expenseId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  adminPurchases: (storeId: string, token: string, days = 90) =>
+    request<SupplierPurchase[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/purchases?days=${days}`,
+      {},
+      token,
+    ),
+  createAdminPurchase: (
+    storeId: string,
+    payload: {
+      store_offer_id?: string | null;
+      product_name_snapshot: string;
+      supplier_name: string;
+      invoice_number?: string | null;
+      qty: number;
+      unit_cost_egp: string;
+      purchase_date?: string | null;
+      expires_at?: string | null;
+      payment_status: PurchasePaymentStatus;
+      paid_amount_egp?: string | null;
+      notes?: string | null;
+    },
+    token: string,
+  ) =>
+    request<SupplierPurchase>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/purchases`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminPurchasePayment: (
+    storeId: string,
+    purchaseId: string,
+    payload: { payment_status: PurchasePaymentStatus; paid_amount_egp: string },
+    token: string,
+  ) =>
+    request<SupplierPurchase>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/purchases/${encodeURIComponent(purchaseId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  bulkImportAdminProducts: (
+    storeId: string,
+    payload: { filename: string; content_base64: string; dry_run: boolean },
+    token: string,
+  ) =>
+    request<BulkImportResult>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/products/bulk-import`,
+      { method: "POST", body: JSON.stringify(payload) },
       token,
     ),
 };

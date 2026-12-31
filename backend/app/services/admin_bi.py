@@ -38,12 +38,18 @@ from app.schemas import (
     StoreBannerUpdate,
     StoreBatchReceiveCreate,
     StoreBootstrapStatusOut,
+    StoreExpenseCreate,
+    StoreExpenseOut,
     StoreFeatureFlags,
+    StoreFinanceSummaryOut,
     StoreOfferAdminUpdate,
     StoreOfferCatalogUpdate,
     StoreProductCreate,
     StoreSettingsOut,
     StoreSettingsUpdate,
+    SupplierPurchaseCreate,
+    SupplierPurchaseOut,
+    SupplierPurchasePaymentUpdate,
     WasteLogOut,
     WhatIfSimulationOut,
     WhatIfSimulationRequest,
@@ -1666,3 +1672,330 @@ def list_store_audit_logs(
         (store_id, limit),
     ).fetchall()
     return [AuditLogOut.model_validate(r) for r in rows]
+
+
+# -----------------------------------------------------------------------------
+# Payroll, Operating Expenses & Supplier Purchases (0003l)
+# -----------------------------------------------------------------------------
+def list_store_expenses(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, days: int = 90
+) -> list[StoreExpenseOut]:
+    _, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_view_costs:
+        raise StoreOpsForbiddenError("Missing can_view_costs permission")
+    rows = conn.execute(
+        """
+        SELECT id, store_id, category, title, payee_name, amount_egp,
+               expense_date, payment_method, notes, created_by, created_at
+        FROM public.store_expenses
+        WHERE store_id = %s
+          AND expense_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Cairo')::date - %s)
+        ORDER BY expense_date DESC, created_at DESC
+        LIMIT 200
+        """,
+        (store_id, min(max(days, 1), 365)),
+    ).fetchall()
+    return [StoreExpenseOut.model_validate(r) for r in rows]
+
+
+def create_store_expense(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, payload: StoreExpenseCreate
+) -> StoreExpenseOut:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_manage_staff:
+        raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+    exp_date = payload.expense_date or datetime.now(_CAIRO_TZ).date()
+    row = conn.execute(
+        """
+        INSERT INTO public.store_expenses (
+            store_id, category, title, payee_name, amount_egp,
+            expense_date, payment_method, notes, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, store_id, category, title, payee_name, amount_egp,
+                  expense_date, payment_method, notes, created_by, created_at
+        """,
+        (
+            store_id,
+            payload.category,
+            payload.title.strip(),
+            payload.payee_name.strip() if payload.payee_name else None,
+            payload.amount_egp.quantize(_MONEY_QUANT),
+            exp_date,
+            payload.payment_method,
+            payload.notes.strip() if payload.notes else None,
+            actor_user_id,
+        ),
+    ).fetchone()
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="expense.created",
+        entity_type="store_expense",
+        entity_id=row["id"],
+        after_json={"category": payload.category, "title": payload.title.strip(), "amount_egp": str(payload.amount_egp)},
+    )
+    log_transaction_event(
+        conn,
+        event_type="expense.created",
+        user_id=actor_user_id,
+        store_id=store_id,
+        details={"category": payload.category, "amount_egp": str(payload.amount_egp)},
+    )
+    return StoreExpenseOut.model_validate(row)
+
+
+def delete_store_expense(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, expense_id: UUID
+) -> dict[str, Any]:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_manage_staff:
+        raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+    row = conn.execute(
+        "DELETE FROM public.store_expenses WHERE id = %s AND store_id = %s RETURNING id, title, amount_egp",
+        (expense_id, store_id),
+    ).fetchone()
+    if row is None:
+        raise StoreOpsNotFoundError("Expense entry not found")
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="expense.deleted",
+        entity_type="store_expense",
+        entity_id=expense_id,
+        before_json={"title": row["title"], "amount_egp": str(row["amount_egp"])},
+    )
+    return {"deleted": True, "expense_id": str(expense_id)}
+
+
+def list_supplier_purchases(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, days: int = 90
+) -> list[SupplierPurchaseOut]:
+    _, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_view_costs:
+        raise StoreOpsForbiddenError("Missing can_view_costs permission")
+    rows = conn.execute(
+        """
+        SELECT id, store_id, store_offer_id, product_name_snapshot, supplier_name,
+               invoice_number, qty, unit_cost_egp, total_cost_egp, purchase_date,
+               expires_at, payment_status, paid_amount_egp, batch_id, notes, created_by, created_at
+        FROM public.supplier_purchases
+        WHERE store_id = %s
+          AND purchase_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Cairo')::date - %s)
+        ORDER BY purchase_date DESC, created_at DESC
+        LIMIT 200
+        """,
+        (store_id, min(max(days, 1), 365)),
+    ).fetchall()
+    return [SupplierPurchaseOut.model_validate(r) for r in rows]
+
+
+def create_supplier_purchase(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, payload: SupplierPurchaseCreate
+) -> SupplierPurchaseOut:
+    """Record supplier invoice and optionally auto-receive stock batch (NO P&L double-count)."""
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not (perms.can_edit_prices or perms.can_manage_staff):
+        raise StoreOpsForbiddenError("Missing can_edit_prices or can_manage_staff permission")
+
+    total_cost = (payload.unit_cost_egp * payload.qty).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    if payload.payment_status == "paid":
+        paid_amt = total_cost
+    elif payload.payment_status == "credit":
+        paid_amt = Decimal("0.00")
+    else:
+        paid_amt = min(total_cost, (payload.paid_amount_egp or Decimal("0.00")).quantize(_MONEY_QUANT))
+
+    batch_id: UUID | None = None
+    if payload.store_offer_id is not None:
+        offer = conn.execute(
+            "SELECT id FROM public.store_offers WHERE id = %s AND store_id = %s FOR UPDATE",
+            (payload.store_offer_id, store_id),
+        ).fetchone()
+        if offer is None:
+            raise StoreOpsNotFoundError("Linked store offer not found")
+        settings_row = conn.execute(
+            "SELECT feature_flags FROM public.store_settings WHERE store_id = %s",
+            (store_id,),
+        ).fetchone()
+        fefo_on = bool(
+            ((settings_row.get("feature_flags") if settings_row else None) or {}).get(
+                "enable_fefo_batches", True
+            )
+        )
+        if fefo_on or payload.expires_at is not None:
+            exp_date = payload.expires_at or datetime.now(_CAIRO_TZ).date().replace(
+                year=datetime.now(_CAIRO_TZ).year + 1
+            )
+            batch_row = conn.execute(
+                """
+                INSERT INTO public.store_inventory_batches (
+                    store_id, store_offer_id, lot_code, on_hand_qty,
+                    expires_at, verification_status, unit_cost_egp
+                )
+                VALUES (%s, %s, %s, %s, %s, 'verified', %s)
+                RETURNING id
+                """,
+                (
+                    store_id,
+                    payload.store_offer_id,
+                    payload.invoice_number.strip() if payload.invoice_number else "PO-BATCH",
+                    payload.qty,
+                    exp_date,
+                    payload.unit_cost_egp.quantize(_MONEY_QUANT),
+                ),
+            ).fetchone()
+            batch_id = batch_row["id"]
+        conn.execute(
+            """
+            UPDATE public.store_offers
+            SET on_hand_qty = on_hand_qty + %s,
+                cost_price_egp = %s
+            WHERE id = %s AND store_id = %s
+            """,
+            (payload.qty, payload.unit_cost_egp.quantize(_MONEY_QUANT), payload.store_offer_id, store_id),
+        )
+
+    p_date = payload.purchase_date or datetime.now(_CAIRO_TZ).date()
+    row = conn.execute(
+        """
+        INSERT INTO public.supplier_purchases (
+            store_id, store_offer_id, product_name_snapshot, supplier_name,
+            invoice_number, qty, unit_cost_egp, purchase_date, expires_at,
+            payment_status, paid_amount_egp, batch_id, notes, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, store_id, store_offer_id, product_name_snapshot, supplier_name,
+                  invoice_number, qty, unit_cost_egp, total_cost_egp, purchase_date,
+                  expires_at, payment_status, paid_amount_egp, batch_id, notes, created_by, created_at
+        """,
+        (
+            store_id,
+            payload.store_offer_id,
+            payload.product_name_snapshot.strip(),
+            payload.supplier_name.strip(),
+            payload.invoice_number.strip() if payload.invoice_number else None,
+            payload.qty,
+            payload.unit_cost_egp.quantize(_MONEY_QUANT),
+            p_date,
+            payload.expires_at,
+            payload.payment_status,
+            paid_amt,
+            batch_id,
+            payload.notes.strip() if payload.notes else None,
+            actor_user_id,
+        ),
+    ).fetchone()
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="purchase.recorded",
+        entity_type="supplier_purchase",
+        entity_id=row["id"],
+        after_json={
+            "supplier_name": payload.supplier_name.strip(),
+            "qty": payload.qty,
+            "total_cost_egp": str(total_cost),
+            "payment_status": payload.payment_status,
+        },
+    )
+    log_transaction_event(
+        conn,
+        event_type="purchase.recorded",
+        user_id=actor_user_id,
+        store_id=store_id,
+        details={"supplier_name": payload.supplier_name.strip(), "total_cost_egp": str(total_cost)},
+    )
+    return SupplierPurchaseOut.model_validate(row)
+
+
+def update_supplier_purchase_payment(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    purchase_id: UUID,
+    payload: SupplierPurchasePaymentUpdate,
+) -> SupplierPurchaseOut:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not (perms.can_edit_prices or perms.can_manage_staff):
+        raise StoreOpsForbiddenError("Missing permission to update purchase payment")
+    cur = conn.execute(
+        "SELECT total_cost_egp FROM public.supplier_purchases WHERE id = %s AND store_id = %s FOR UPDATE",
+        (purchase_id, store_id),
+    ).fetchone()
+    if cur is None:
+        raise StoreOpsNotFoundError("Purchase invoice not found")
+    total = Decimal(str(cur["total_cost_egp"])).quantize(_MONEY_QUANT)
+    paid = total if payload.payment_status == "paid" else min(total, payload.paid_amount_egp.quantize(_MONEY_QUANT))
+    row = conn.execute(
+        """
+        UPDATE public.supplier_purchases
+        SET payment_status = %s, paid_amount_egp = %s
+        WHERE id = %s AND store_id = %s
+        RETURNING id, store_id, store_offer_id, product_name_snapshot, supplier_name,
+                  invoice_number, qty, unit_cost_egp, total_cost_egp, purchase_date,
+                  expires_at, payment_status, paid_amount_egp, batch_id, notes, created_by, created_at
+        """,
+        (payload.payment_status, paid, purchase_id, store_id),
+    ).fetchone()
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="purchase.payment_updated",
+        entity_type="supplier_purchase",
+        entity_id=purchase_id,
+        after_json={"payment_status": payload.payment_status, "paid_amount_egp": str(paid)},
+    )
+    return SupplierPurchaseOut.model_validate(row)
+
+
+def get_store_finance_summary(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID, days: int = 30
+) -> StoreFinanceSummaryOut:
+    _, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_view_costs:
+        raise StoreOpsForbiddenError("Missing can_view_costs permission")
+    w = min(max(days, 1), 365)
+    exp = conn.execute(
+        """
+        SELECT
+            coalesce(sum(amount_egp) FILTER (WHERE category = 'payroll'), 0)::numeric(12,2) AS payroll,
+            coalesce(sum(amount_egp) FILTER (WHERE category <> 'payroll'), 0)::numeric(12,2) AS other_opex,
+            coalesce(sum(amount_egp), 0)::numeric(12,2) AS total_exp
+        FROM public.store_expenses
+        WHERE store_id = %s
+          AND expense_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Cairo')::date - %s)
+        """,
+        (store_id, w),
+    ).fetchone()
+    pur = conn.execute(
+        """
+        SELECT
+            coalesce(sum(total_cost_egp), 0)::numeric(12,2) AS total_pur,
+            coalesce(sum(paid_amount_egp), 0)::numeric(12,2) AS cash_paid,
+            coalesce(sum(greatest(0, total_cost_egp - paid_amount_egp)), 0)::numeric(12,2) AS credit_due
+        FROM public.supplier_purchases
+        WHERE store_id = %s
+          AND purchase_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Cairo')::date - %s)
+        """,
+        (store_id, w),
+    ).fetchone()
+    return StoreFinanceSummaryOut(
+        store_id=store_id,
+        days=w,
+        total_payroll_egp=Decimal(str(exp["payroll"])).quantize(_MONEY_QUANT),
+        total_other_expenses_egp=Decimal(str(exp["other_opex"])).quantize(_MONEY_QUANT),
+        total_expenses_egp=Decimal(str(exp["total_exp"])).quantize(_MONEY_QUANT),
+        total_purchases_egp=Decimal(str(pur["total_pur"])).quantize(_MONEY_QUANT),
+        purchases_cash_paid_egp=Decimal(str(pur["cash_paid"])).quantize(_MONEY_QUANT),
+        purchases_credit_due_egp=Decimal(str(pur["credit_due"])).quantize(_MONEY_QUANT),
+    )

@@ -44,6 +44,8 @@ const STATUS_FILTERS: Array<{ value: "" | OrderStatus; ar: string; en: string }>
   { value: "confirmed", ar: "مؤكد", en: "Confirmed" },
   { value: "picking", ar: "قيد التحضير", en: "Picking" },
   { value: "packed", ar: "تم التغليف", en: "Packed" },
+  { value: "out_for_delivery", ar: "خرج للتوصيل", en: "Out for delivery" },
+  { value: "delivered", ar: "تم التسليم", en: "Delivered" },
 ];
 
 const WASTE_REASONS: Array<{ value: WasteReason; ar: string; en: string }> = [
@@ -89,6 +91,7 @@ export function PickerPortal({
 
   const [barcodeDrafts, setBarcodeDrafts] = useState<Record<string, string>>({});
   const [prepaidRefs, setPrepaidRefs] = useState<Record<string, string>>({});
+  const [driverDrafts, setDriverDrafts] = useState<Record<string, { name: string; phone: string }>>({});
 
   // Safe Substitution drawer state
   const [subTarget, setSubTarget] = useState<{ orderId: string; item: PickerOrderItem } | null>(null);
@@ -244,7 +247,7 @@ export function PickerPortal({
     setBusyKey(`prepaid-${orderId}`);
     setNotice(null);
     try {
-      await api.confirmPrepaidOrder(
+      await api.confirmStoreOrder(
         selectedStoreId,
         orderId,
         prepaidRefs[orderId]?.trim() || null,
@@ -252,7 +255,53 @@ export function PickerPortal({
       );
       setNotice({
         tone: "ok",
-        text: isEn ? "Payment confirmed. Order ready to pick." : "تم تأكيد التحصيل وأصبح الطلب جاهزًا للتحضير.",
+        text: isEn
+          ? "Order confirmed! Customer now sees 'Received by warehouse'."
+          : "تم تأكيد استلام الطلب! يظهر للعميل الآن «تم استلام الطلب من المخزن».",
+      });
+      await loadQueue();
+    } catch (err) {
+      setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Error" });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDispatchOrder = async (orderId: string) => {
+    if (!token || !selectedStoreId) return;
+    const draft = driverDrafts[orderId] ?? { name: "", phone: "" };
+    setBusyKey(`dispatch-${orderId}`);
+    setNotice(null);
+    try {
+      await api.dispatchStoreOrder(
+        selectedStoreId,
+        orderId,
+        { driver_name: draft.name.trim() || null, driver_phone: draft.phone.trim() || null },
+        token,
+      );
+      setNotice({
+        tone: "ok",
+        text: isEn
+          ? "Order handed to delivery! Customer sees 'Out for delivery'."
+          : "تم تسليم الطلب للمندوب! يظهر للعميل الآن «مع المندوب في الطريق إليك».",
+      });
+      await loadQueue();
+    } catch (err) {
+      setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Error" });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeliverOrder = async (orderId: string) => {
+    if (!token || !selectedStoreId) return;
+    setBusyKey(`deliver-${orderId}`);
+    setNotice(null);
+    try {
+      await api.deliverStoreOrder(selectedStoreId, orderId, token);
+      setNotice({
+        tone: "ok",
+        text: isEn ? "Order marked delivered!" : "تم تأكيد تسليم الطلب للعميل بنجاح!",
       });
       await loadQueue();
     } catch (err) {
@@ -697,10 +746,9 @@ export function PickerPortal({
                         <strong className="block text-base font-extrabold text-brand">
                           {order.payable_total_egp} {isEn ? "EGP" : "ج.م"}
                         </strong>
-                        {order.status === "pending" &&
-                          order.payment_method !== "cod" &&
-                          activeMembership.role_template === "store_admin" && (
-                            <div className="mt-2 flex items-center gap-1.5">
+                        {order.status === "pending" && (
+                          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                            {order.payment_method !== "cod" && (
                               <input
                                 placeholder={isEn ? "Ref #" : "مرجع التحويل"}
                                 value={prepaidRefs[order.id] ?? ""}
@@ -709,16 +757,22 @@ export function PickerPortal({
                                 }
                                 className="min-h-9 w-28 rounded-lg border bg-white px-2 text-xs"
                               />
-                              <button
-                                type="button"
-                                disabled={busyKey === `prepaid-${order.id}`}
-                                onClick={() => void handleConfirmPrepaid(order.id)}
-                                className="min-h-9 rounded-lg bg-safe px-3 text-xs font-bold text-white"
-                              >
-                                {isEn ? "Confirm Paid" : "تأكيد التحصيل"}
-                              </button>
-                            </div>
-                          )}
+                            )}
+                            <button
+                              type="button"
+                              disabled={
+                                busyKey === `prepaid-${order.id}` ||
+                                (order.payment_method !== "cod" && activeMembership.role_template !== "store_admin")
+                              }
+                              onClick={() => void handleConfirmPrepaid(order.id)}
+                              className="min-h-9 rounded-lg bg-safe px-3.5 text-xs font-extrabold text-white disabled:opacity-40"
+                            >
+                              {order.payment_method === "cod"
+                                ? isEn ? "Confirm Order" : "تأكيد استلام الطلب (مؤكد)"
+                                : isEn ? "Confirm Paid" : "تأكيد التحصيل والطلب"}
+                            </button>
+                          </div>
+                        )}
                         {order.status === "confirmed" &&
                           ["picker_packer", "store_admin"].includes(activeMembership.role_template) && (
                             <button
@@ -737,8 +791,60 @@ export function PickerPortal({
                             onClick={() => void handlePackOrder(order.id)}
                             className="mt-2 min-h-9 rounded-lg bg-safe px-4 text-xs font-bold text-white disabled:opacity-40"
                           >
-                            {isEn ? "Complete Packing" : "إغلاق وتجميد الطلب"}
+                            {isEn ? "Finish Packing" : "إنهاء التحضير والتغليف"}
                           </button>
+                        )}
+                        {order.status === "packed" && (
+                          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                            <input
+                              placeholder={isEn ? "Driver name" : "اسم المندوب (اختياري)"}
+                              value={driverDrafts[order.id]?.name ?? ""}
+                              onChange={(e) =>
+                                setDriverDrafts((prev) => ({
+                                  ...prev,
+                                  [order.id]: { name: e.target.value, phone: prev[order.id]?.phone ?? "" },
+                                }))
+                              }
+                              className="min-h-9 w-32 rounded-lg border bg-white px-2 text-xs"
+                            />
+                            <input
+                              dir="ltr"
+                              placeholder={isEn ? "Driver phone" : "موبايل المندوب"}
+                              value={driverDrafts[order.id]?.phone ?? ""}
+                              onChange={(e) =>
+                                setDriverDrafts((prev) => ({
+                                  ...prev,
+                                  [order.id]: { name: prev[order.id]?.name ?? "", phone: e.target.value },
+                                }))
+                              }
+                              className="min-h-9 w-28 rounded-lg border bg-white px-2 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyKey === `dispatch-${order.id}`}
+                              onClick={() => void handleDispatchOrder(order.id)}
+                              className="min-h-9 rounded-lg bg-brand px-3.5 text-xs font-extrabold text-white hover:bg-brand-hover disabled:opacity-50"
+                            >
+                              {isEn ? "Send to Delivery" : "تسليم للمندوب (خرج للتوصيل)"}
+                            </button>
+                          </div>
+                        )}
+                        {order.status === "out_for_delivery" && (
+                          <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                            {(order.driver_name || order.driver_phone) && (
+                              <span className="text-[11px] font-bold text-muted">
+                                🛵 {order.driver_name || ""} {order.driver_phone ? `· ${order.driver_phone}` : ""}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyKey === `deliver-${order.id}`}
+                              onClick={() => void handleDeliverOrder(order.id)}
+                              className="min-h-9 rounded-lg bg-safe px-4 text-xs font-extrabold text-white hover:opacity-90 disabled:opacity-50"
+                            >
+                              {isEn ? "Mark Delivered" : "تأكيد التسليم للعميل"}
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>

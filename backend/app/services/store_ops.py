@@ -264,7 +264,9 @@ def list_store_picker_queue(
 
     params: list[Any] = [store_id]
     status_clause = ""
-    if status_filter and status_filter in ("pending", "confirmed", "picking", "packed", "cancelled"):
+    if status_filter and status_filter in (
+        "pending", "confirmed", "picking", "packed", "out_for_delivery", "delivered", "cancelled"
+    ):
         status_clause = "AND o.status = %s"
         params.append(status_filter)
 
@@ -273,19 +275,22 @@ def list_store_picker_queue(
         SELECT
             o.id, o.order_number, o.store_id, o.household_id, o.status, o.payment_method,
             o.gross_sales_egp, o.order_discount_egp, o.customer_delivery_fee_egp, o.payable_total_egp,
-            o.address_snapshot_json, o.confirmed_at, o.picking_started_at, o.packed_at, o.created_at
+            o.address_snapshot_json, o.confirmed_at, o.picking_started_at, o.packed_at,
+            o.dispatched_at, o.delivered_at, o.driver_name, o.driver_phone, o.created_at
         FROM public.orders o
         WHERE o.store_id = %s {status_clause}
         ORDER BY
             CASE o.status
-                WHEN 'picking' THEN 0
+                WHEN 'pending' THEN 0
                 WHEN 'confirmed' THEN 1
-                WHEN 'pending' THEN 2
+                WHEN 'picking' THEN 2
                 WHEN 'packed' THEN 3
-                ELSE 4
+                WHEN 'out_for_delivery' THEN 4
+                WHEN 'delivered' THEN 5
+                ELSE 6
             END,
-            o.created_at ASC
-        LIMIT 50
+            o.created_at DESC
+        LIMIT 60
         """,
         tuple(params),
     ).fetchall()
@@ -396,6 +401,10 @@ def list_store_picker_queue(
                 confirmed_at=o.get("confirmed_at"),
                 picking_started_at=o.get("picking_started_at"),
                 packed_at=o.get("packed_at"),
+                dispatched_at=o.get("dispatched_at"),
+                delivered_at=o.get("delivered_at"),
+                driver_name=o.get("driver_name"),
+                driver_phone=o.get("driver_phone"),
                 created_at=o["created_at"],
                 items=items_by_order.get(o["id"], []),
             )
@@ -471,6 +480,167 @@ def confirm_prepaid_order(
         after_json={"status": "confirmed", "amount_egp": str(amount)},
     )
     return {"order_id": str(order_id), "status": "confirmed"}
+
+
+def confirm_store_order(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    order_id: UUID,
+    external_reference: str | None = None,
+) -> dict[str, Any]:
+    """Unified confirm step moving pending -> confirmed (COD by picker/admin; prepaid by admin)."""
+    role = _actor_role_for_store(conn, store_id, actor_user_id)
+    if role not in ("picker_packer", "dispatch_manager", "store_admin"):
+        raise StoreOpsForbiddenError("Active fulfillment or admin role required")
+
+    order = conn.execute(
+        "SELECT id, payment_method, status, payable_total_egp FROM public.orders WHERE id = %s AND store_id = %s FOR UPDATE",
+        (order_id, store_id),
+    ).fetchone()
+    if order is None:
+        raise StoreOpsNotFoundError(f"Order not found: {order_id}")
+    if order["status"] != "pending":
+        raise StoreOpsError(f"Order must be pending to confirm (current: {order['status']})")
+
+    if order["payment_method"] != "cod":
+        return confirm_prepaid_order(
+            conn,
+            store_id=store_id,
+            actor_user_id=actor_user_id,
+            order_id=order_id,
+            external_reference=external_reference,
+        )
+
+    conn.execute(
+        "UPDATE public.orders SET status = 'confirmed' WHERE id = %s AND store_id = %s",
+        (order_id, store_id),
+    )
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="order.confirmed",
+        entity_type="order",
+        entity_id=order_id,
+        before_json={"status": "pending"},
+        after_json={"status": "confirmed", "payment_method": "cod"},
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.confirmed",
+        user_id=actor_user_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={"payment_method": "cod"},
+    )
+    return {"order_id": str(order_id), "status": "confirmed"}
+
+
+def dispatch_packed_order(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    order_id: UUID,
+    driver_name: str | None = None,
+    driver_phone: str | None = None,
+) -> dict[str, Any]:
+    """Move a packed order to out_for_delivery with optional driver contact details."""
+    role = _actor_role_for_store(conn, store_id, actor_user_id)
+    if role not in ("picker_packer", "dispatch_manager", "delivery_driver", "store_admin"):
+        raise StoreOpsForbiddenError("Active fulfillment or delivery role required")
+
+    order = conn.execute(
+        "SELECT id, status FROM public.orders WHERE id = %s AND store_id = %s FOR UPDATE",
+        (order_id, store_id),
+    ).fetchone()
+    if order is None:
+        raise StoreOpsNotFoundError(f"Order not found: {order_id}")
+    if order["status"] != "packed":
+        raise StoreOpsError(f"Order must be packed before dispatch (current: {order['status']})")
+
+    d_name = driver_name.strip() if driver_name and driver_name.strip() else None
+    d_phone = driver_phone.strip() if driver_phone and driver_phone.strip() else None
+    conn.execute(
+        """
+        UPDATE public.orders
+        SET status = 'out_for_delivery',
+            driver_name = coalesce(%s, driver_name),
+            driver_phone = coalesce(%s, driver_phone)
+        WHERE id = %s AND store_id = %s
+        """,
+        (d_name, d_phone, order_id, store_id),
+    )
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="order.dispatched",
+        entity_type="order",
+        entity_id=order_id,
+        before_json={"status": "packed"},
+        after_json={"status": "out_for_delivery", "driver_name": d_name, "driver_phone": d_phone},
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.dispatched",
+        user_id=actor_user_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={"driver_name": d_name or ""},
+    )
+    return {"order_id": str(order_id), "status": "out_for_delivery"}
+
+
+def mark_order_delivered(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    order_id: UUID,
+) -> dict[str, Any]:
+    """Close out a dispatched order as delivered."""
+    role = _actor_role_for_store(conn, store_id, actor_user_id)
+    if role not in ("picker_packer", "dispatch_manager", "delivery_driver", "store_admin"):
+        raise StoreOpsForbiddenError("Active fulfillment or delivery role required")
+
+    order = conn.execute(
+        "SELECT id, status FROM public.orders WHERE id = %s AND store_id = %s FOR UPDATE",
+        (order_id, store_id),
+    ).fetchone()
+    if order is None:
+        raise StoreOpsNotFoundError(f"Order not found: {order_id}")
+    if order["status"] != "out_for_delivery":
+        raise StoreOpsError(f"Order must be out_for_delivery to mark delivered (current: {order['status']})")
+
+    conn.execute(
+        "UPDATE public.orders SET status = 'delivered' WHERE id = %s AND store_id = %s",
+        (order_id, store_id),
+    )
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="order.delivered",
+        entity_type="order",
+        entity_id=order_id,
+        before_json={"status": "out_for_delivery"},
+        after_json={"status": "delivered"},
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.delivered",
+        user_id=actor_user_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={"status": "delivered"},
+    )
+    return {"order_id": str(order_id), "status": "delivered"}
 
 
 def start_order_picking(

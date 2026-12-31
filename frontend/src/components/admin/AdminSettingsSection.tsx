@@ -42,6 +42,14 @@ const FLAG_META: Array<{
     descEn: "When OFF, pickers can confirm items with one tap.",
   },
   {
+    key: "require_manual_order_confirm",
+    group: "ops",
+    ar: "تأكيد الطلبات يدويًا قبل التحضير",
+    en: "Manual Order Confirmation",
+    descAr: "ينزل الطلب أولًا في «بانتظار التأكيد» ليراجعه المخزن ويضغط مؤكد قبل التحضير (يظهر للعميل تم استلام الطلب).",
+    descEn: "Orders land in Pending first until staff confirms before picking.",
+  },
+  {
     key: "enable_substitutions",
     group: "ops",
     ar: "تفعيل البدائل الآمنة",

@@ -16,7 +16,10 @@ import {
   type StaffPermissionKey,
   type StaffRoleTemplate,
   type StoreBanner,
+  type StoreExpense,
+  type StoreFinanceSummary,
   type StoreSettings,
+  type SupplierPurchase,
   type TransactionLogEntry,
   type WasteLog,
   type WhatIfSimulation,
@@ -24,8 +27,10 @@ import {
 import type { Lang } from "./lib/i18n";
 import { AdminBannersSection } from "./components/admin/AdminBannersSection";
 import { AdminCatalogSection } from "./components/admin/AdminCatalogSection";
+import { AdminFinanceSection } from "./components/admin/AdminFinanceSection";
 import { AdminMonitoringSection } from "./components/admin/AdminMonitoringSection";
 import { AdminSettingsSection } from "./components/admin/AdminSettingsSection";
+import { downloadExcelCsv } from "./lib/csvExport";
 import {
   LockIcon,
   ShieldCheckIcon,
@@ -48,7 +53,7 @@ interface AdminPortalProps {
   onOpenAccount: () => void;
 }
 
-type AdminTab = "pnl" | "catalog" | "banners" | "staff" | "monitoring" | "settings";
+type AdminTab = "pnl" | "catalog" | "finance" | "banners" | "staff" | "monitoring" | "settings";
 
 const ROLE_OPTIONS: Array<{ value: StaffRoleTemplate; ar: string; en: string }> = [
   { value: "store_admin", ar: "مدير متجر (كامل)", en: "Store Admin" },
@@ -112,6 +117,10 @@ export function AdminPortal({
 
   const [banners, setBanners] = useState<StoreBanner[]>([]);
 
+  const [financeSummary, setFinanceSummary] = useState<StoreFinanceSummary | null>(null);
+  const [expenses, setExpenses] = useState<StoreExpense[]>([]);
+  const [purchases, setPurchases] = useState<SupplierPurchase[]>([]);
+
   const [staffList, setStaffList] = useState<StaffMembership[]>([]);
   const [newStaffEmail, setNewStaffEmail] = useState("");
   const [newStaffRole, setNewStaffRole] = useState<StaffRoleTemplate>("picker_packer");
@@ -156,6 +165,17 @@ export function AdminPortal({
         setRefunds(refRes);
         setStoreOrders(ordRes);
         if (sRes) setSettings(sRes);
+      } else if (tab === "finance" && perms.can_view_costs) {
+        const [sRes, eRes, pRes, mRes] = await Promise.all([
+          api.adminFinanceSummary(selectedStoreId, 30, token),
+          api.adminExpenses(selectedStoreId, token, 90),
+          api.adminPurchases(selectedStoreId, token, 90),
+          api.adminMargins(selectedStoreId, token).catch(() => []),
+        ]);
+        setFinanceSummary(sRes);
+        setExpenses(eRes);
+        setPurchases(pRes);
+        setMargins(mRes);
       } else if (tab === "banners") {
         setBanners(await api.adminBanners(selectedStoreId, token));
       } else if (tab === "staff" && perms.can_manage_staff) {
@@ -409,6 +429,7 @@ export function AdminPortal({
               [
                 { key: "pnl", show: perms.can_view_costs, ar: "الأرباح والتوقعات", en: "P&L & Forecast" },
                 { key: "catalog", show: perms.can_view_costs, ar: "المنتجات والمخزون", en: "Products & Stock" },
+                { key: "finance", show: perms.can_view_costs, ar: "المرتبات والمشتريات", en: "Finance & PO" },
                 { key: "banners", show: perms.can_edit_prices || perms.can_manage_staff, ar: "العروض والبانرات", en: "Banners" },
                 { key: "staff", show: perms.can_manage_staff, ar: "الموظفين", en: "Staff" },
                 { key: "monitoring", show: perms.can_manage_staff, ar: "المراقبة والشكاوى", en: "Logs & Feedback" },
@@ -439,7 +460,25 @@ export function AdminPortal({
                 <h2 className="text-lg font-extrabold text-ink">
                   {isEn ? `Commercial P&L (${days} days)` : `ملخص الأرباح التجارية (${days} يوم)`}
                 </h2>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadExcelCsv(
+                        `foodwise-pnl-${days}d.csv`,
+                        ["Date", "Orders", "Gross Sales", "Discounts", "Refunds", "Net Sales", "COGS", "Gross Profit", "Shrinkage", "Contribution", "OpEx & Overhead", "Operating Profit"],
+                        pnl.daily_rows.map((d) => [
+                          d.day_date, d.recognized_orders_count, d.gross_sales_egp,
+                          d.discounts_egp, d.refunds_egp, d.net_sales_egp, d.cogs_egp,
+                          d.gross_profit_egp, d.shrinkage_egp, d.contribution_profit_egp,
+                          d.prorated_overhead_egp, d.operating_profit_egp,
+                        ]),
+                      )
+                    }
+                    className="rounded-full border bg-white px-3.5 py-1 text-xs font-bold text-ink hover:bg-canvas"
+                  >
+                    {isEn ? "Export CSV" : "تحميل التقرير"}
+                  </button>
                   {[7, 30, 90].map((w) => (
                     <button
                       key={w}
@@ -591,6 +630,22 @@ export function AdminPortal({
               storeOrders={storeOrders}
               horizonDays={horizonDays}
               setHorizonDays={setHorizonDays}
+              onRefresh={loadTab}
+              onNotice={setNotice}
+            />
+          )}
+
+          {/* TAB 2B: Payroll, Operating Expenses & Supplier Purchases */}
+          {tab === "finance" && (
+            <AdminFinanceSection
+              lang={lang}
+              token={token}
+              storeId={selectedStoreId}
+              perms={perms}
+              margins={margins}
+              summary={financeSummary}
+              expenses={expenses}
+              purchases={purchases}
               onRefresh={loadTab}
               onNotice={setNotice}
             />

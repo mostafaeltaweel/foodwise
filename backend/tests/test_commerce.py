@@ -207,7 +207,8 @@ def test_checkout_open_cart_computes_exact_decimal_totals_and_hides_cost() -> No
         )
 
     assert mock_reserve.called
-    assert order.status == "confirmed"
+    # With require_manual_order_confirm=True (new default in 0003l), COD orders start pending for store review.
+    assert order.status == "pending"
     assert order.payable_total_egp == Decimal("205.00")
     assert order.reservations_count == 1
     dumped = order.model_dump()

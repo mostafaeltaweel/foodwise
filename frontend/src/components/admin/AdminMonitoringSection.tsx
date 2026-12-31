@@ -8,6 +8,7 @@ import {
   type FeedbackStatus,
   type TransactionLogEntry,
 } from "../../lib/api";
+import { downloadExcelCsv } from "../../lib/csvExport";
 import type { Lang } from "../../lib/i18n";
 
 interface Props {
@@ -122,12 +123,27 @@ export function AdminMonitoringSection({
             <h3 className="text-sm font-extrabold text-ink">
               {isEn ? "Customer Signups & App Transactions" : "سجل تسجيل العملاء وحركات التطبيق"}
             </h3>
-            <input
-              value={txFilter}
-              onChange={(e) => setTxFilter(e.target.value)}
-              placeholder={isEn ? "Filter e.g. customer.signup, order..." : "تصفية: customer.signup, order..."}
-              className="min-h-9 rounded-xl border px-3 text-xs"
-            />
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={txFilter}
+                onChange={(e) => setTxFilter(e.target.value)}
+                placeholder={isEn ? "Filter e.g. customer.signup, order..." : "تصفية: customer.signup, order..."}
+                className="min-h-9 rounded-xl border px-3 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  downloadExcelCsv(
+                    "foodwise-transactions.csv",
+                    ["Date", "Event", "User", "Order ID", "Details"],
+                    filteredTx.map((t) => [t.created_at, t.event_type, t.user_name ?? "", t.order_id ?? "", JSON.stringify(t.details_json)]),
+                  )
+                }
+                className="min-h-9 rounded-xl border bg-white px-3 text-xs font-bold hover:bg-canvas"
+              >
+                {isEn ? "Export CSV" : "تحميل CSV"}
+              </button>
+            </div>
           </div>
           {filteredTx.length === 0 ? (
             <p className="text-muted">{isEn ? "No activity entries yet." : "لا توجد حركات مسجلة بعد."}</p>
@@ -161,14 +177,29 @@ export function AdminMonitoringSection({
             <h3 className="text-sm font-extrabold text-ink">
               {isEn ? "Backend & Frontend Error Logs" : "سجل أخطاء السيرفر والمتصفح"}
             </h3>
-            <button
-              type="button"
-              disabled={busy === "purge"}
-              onClick={() => void handlePurgeOld()}
-              className="rounded-lg border px-3 py-1.5 font-bold text-muted hover:bg-canvas"
-            >
-              {isEn ? "Purge >30d" : "تنظيف الأقدم من 30 يوم"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadExcelCsv(
+                    "foodwise-error-logs.csv",
+                    ["Date", "Source", "Severity", "Endpoint", "HTTP Status", "Code", "Message", "Resolved"],
+                    errorLogs.map((e) => [e.created_at, e.source, e.severity, e.endpoint_or_path, e.http_status ?? "", e.error_code ?? "", e.message, e.is_resolved]),
+                  )
+                }
+                className="rounded-lg border bg-white px-3 py-1.5 font-bold hover:bg-canvas"
+              >
+                {isEn ? "Export CSV" : "تحميل CSV"}
+              </button>
+              <button
+                type="button"
+                disabled={busy === "purge"}
+                onClick={() => void handlePurgeOld()}
+                className="rounded-lg border px-3 py-1.5 font-bold text-muted hover:bg-canvas"
+              >
+                {isEn ? "Purge >30d" : "تنظيف الأقدم من 30 يوم"}
+              </button>
+            </div>
           </div>
           {errorLogs.length === 0 ? (
             <p className="text-safe font-semibold">
@@ -213,9 +244,24 @@ export function AdminMonitoringSection({
 
       {sub === "feedback" && (
         <section className="fw-card space-y-3 p-5 text-xs">
-          <h3 className="text-sm font-extrabold text-ink">
-            {isEn ? "Customer Feedback Inbox" : "صندوق آراء وملاحظات العملاء"}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-ink">
+              {isEn ? "Customer Feedback Inbox" : "صندوق آراء وملاحظات العملاء"}
+            </h3>
+            <button
+              type="button"
+              onClick={() =>
+                downloadExcelCsv(
+                  "foodwise-feedback.csv",
+                  ["Date", "Category", "Rating", "User", "Contact", "Page", "Status", "Message", "Admin Note"],
+                  feedbackList.map((f) => [f.created_at, f.category, f.rating ?? "", f.user_name ?? "", f.contact_info ?? "", f.page_path ?? "", f.status, f.message, f.admin_note ?? ""]),
+                )
+              }
+              className="rounded-lg border bg-white px-3 py-1.5 font-bold hover:bg-canvas"
+            >
+              {isEn ? "Export CSV" : "تحميل CSV"}
+            </button>
+          </div>
           {feedbackList.length === 0 ? (
             <p className="text-muted">
               {isEn ? "No feedback received yet." : "لا توجد رسائل عملاء حتى الآن."}
@@ -272,9 +318,24 @@ export function AdminMonitoringSection({
 
       {sub === "audit" && (
         <section className="fw-card space-y-2 p-5 text-xs">
-          <h3 className="text-sm font-extrabold text-ink">
-            {isEn ? `Immutable Audit Log (${auditLogs.length})` : `سجل التدقيق غير القابل للتعديل (${auditLogs.length})`}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-ink">
+              {isEn ? `Immutable Audit Log (${auditLogs.length})` : `سجل التدقيق غير القابل للتعديل (${auditLogs.length})`}
+            </h3>
+            <button
+              type="button"
+              onClick={() =>
+                downloadExcelCsv(
+                  "foodwise-audit-log.csv",
+                  ["Date", "Action", "Role", "Entity Type", "Entity ID", "After JSON"],
+                  auditLogs.map((l) => [l.created_at, l.action, l.actor_role ?? "", l.entity_type, l.entity_id ?? "", JSON.stringify(l.after_json ?? {})]),
+                )
+              }
+              className="rounded-lg border bg-white px-3 py-1.5 font-bold hover:bg-canvas"
+            >
+              {isEn ? "Export CSV" : "تحميل CSV"}
+            </button>
+          </div>
           {auditLogs.map((log) => (
             <div key={log.id} className="rounded-xl border bg-canvas/35 px-3 py-2">
               <div className="flex flex-wrap justify-between gap-2">

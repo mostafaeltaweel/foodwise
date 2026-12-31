@@ -26,6 +26,8 @@ from app.schemas import (
     AppErrorLogOut,
     AuditLogOut,
     BarcodeLookupResponse,
+    BulkImportRequest,
+    BulkImportResultOut,
     CartItemUpsert,
     CartOut,
     CheckoutCreate,
@@ -60,6 +62,7 @@ from app.schemas import (
     MealPlanShoppingItemPriceUpdate,
     MealPlanUpdateRequest,
     NearExpiryBatchOut,
+    OrderDispatchRequest,
     OrderInventorySyncOut,
     OrderOut,
     PickerAllocateRequest,
@@ -89,6 +92,9 @@ from app.schemas import (
     StoreBannerUpdate,
     StoreBatchReceiveCreate,
     StoreBootstrapStatusOut,
+    StoreExpenseCreate,
+    StoreExpenseOut,
+    StoreFinanceSummaryOut,
     StoreInventoryReservationOut,
     StoreOfferAdminUpdate,
     StoreOfferCatalogUpdate,
@@ -98,6 +104,9 @@ from app.schemas import (
     StorefrontOfferOut,
     SubstitutionDecisionRequest,
     SubstitutionProposeRequest,
+    SupplierPurchaseCreate,
+    SupplierPurchaseOut,
+    SupplierPurchasePaymentUpdate,
     TransactionLogOut,
     VoiceTranscribeRequest,
     VoiceTranscribeResponse,
@@ -210,25 +219,34 @@ from app.services.store_ops import (
     StoreOpsNotFoundError,
     complete_order_packing,
     confirm_prepaid_order,
+    confirm_store_order,
+    dispatch_packed_order,
     find_safe_substitutes,
     list_my_staff_memberships,
     list_store_picker_queue,
     log_store_waste,
+    mark_order_delivered,
     propose_item_substitution,
     respond_to_substitution,
     run_inventory_reconciliation,
     start_order_picking,
     verify_and_allocate_item_fefo,
 )
+from app.services.bulk_catalog import preview_or_apply_bulk_import
 from app.services.admin_bi import (
+    _get_actor_permissions,
     add_store_staff,
     bootstrap_founding_store_admin,
     compute_what_if_projection,
     create_store_banner,
+    create_store_expense,
     create_store_product_and_offer,
+    create_supplier_purchase,
     delete_store_banner,
+    delete_store_expense,
     get_admin_profit_dashboard,
     get_store_bootstrap_status,
+    get_store_finance_summary,
     get_store_settings,
     list_admin_store_banners,
     list_near_expiry_action_center,
@@ -236,8 +254,10 @@ from app.services.admin_bi import (
     list_refund_adjustments,
     list_sku_margin_health,
     list_store_audit_logs,
+    list_store_expenses,
     list_store_staff,
     list_store_waste_logs,
+    list_supplier_purchases,
     record_refund_adjustment,
     receive_store_batch,
     update_store_banner,
@@ -245,6 +265,7 @@ from app.services.admin_bi import (
     update_store_offer_pricing,
     update_store_settings,
     update_store_staff,
+    update_supplier_purchase_payment,
 )
 from app.services.observability import (
     list_app_error_logs,
@@ -2462,6 +2483,207 @@ def create_app(
             if updated is None:
                 raise StoreOpsNotFoundError("Feedback entry not found")
             return updated
+
+    # ------------------------------------------------------------------
+    # 6-Stage Order Lifecycle, Finance (Payroll/OpEx/Purchases) & Bulk Import (0003l)
+    # ------------------------------------------------------------------
+    @app.post(
+        "/api/v1/stores/{store_id}/picker/orders/{order_id}/confirm",
+        tags=["store_ops"],
+    )
+    def post_confirm_store_order(
+        store_id: UUID,
+        order_id: UUID,
+        payload: PrepaidConfirmRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return confirm_store_order(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                external_reference=payload.external_reference,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/picker/orders/{order_id}/dispatch",
+        tags=["store_ops"],
+    )
+    def post_dispatch_order(
+        store_id: UUID,
+        order_id: UUID,
+        payload: OrderDispatchRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return dispatch_packed_order(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+                driver_name=payload.driver_name,
+                driver_phone=payload.driver_phone,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/picker/orders/{order_id}/deliver",
+        tags=["store_ops"],
+    )
+    def post_deliver_order(
+        store_id: UUID,
+        order_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return mark_order_delivered(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                order_id=order_id,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/finance-summary",
+        response_model=StoreFinanceSummaryOut,
+        tags=["admin_bi"],
+    )
+    def get_finance_summary(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        days: Annotated[int, Query(ge=1, le=365)] = 30,
+    ) -> StoreFinanceSummaryOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return get_store_finance_summary(
+                conn, store_id=store_id, actor_user_id=user.id, days=days
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/expenses",
+        response_model=list[StoreExpenseOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_expenses(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        days: Annotated[int, Query(ge=1, le=365)] = 90,
+    ) -> list[StoreExpenseOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_store_expenses(conn, store_id=store_id, actor_user_id=user.id, days=days)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/expenses",
+        response_model=StoreExpenseOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_expense(
+        store_id: UUID,
+        payload: StoreExpenseCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreExpenseOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return create_store_expense(
+                conn, store_id=store_id, actor_user_id=user.id, payload=payload
+            )
+
+    @app.delete(
+        "/api/v1/stores/{store_id}/admin/expenses/{expense_id}",
+        tags=["admin_bi"],
+    )
+    def delete_admin_expense(
+        store_id: UUID,
+        expense_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return delete_store_expense(
+                conn, store_id=store_id, actor_user_id=user.id, expense_id=expense_id
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/purchases",
+        response_model=list[SupplierPurchaseOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_purchases(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        days: Annotated[int, Query(ge=1, le=365)] = 90,
+    ) -> list[SupplierPurchaseOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_supplier_purchases(conn, store_id=store_id, actor_user_id=user.id, days=days)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/purchases",
+        response_model=SupplierPurchaseOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_purchase(
+        store_id: UUID,
+        payload: SupplierPurchaseCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> SupplierPurchaseOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return create_supplier_purchase(
+                conn, store_id=store_id, actor_user_id=user.id, payload=payload
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/purchases/{purchase_id}",
+        response_model=SupplierPurchaseOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_purchase(
+        store_id: UUID,
+        purchase_id: UUID,
+        payload: SupplierPurchasePaymentUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> SupplierPurchaseOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_supplier_purchase_payment(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                purchase_id=purchase_id,
+                payload=payload,
+            )
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/products/bulk-import",
+        response_model=BulkImportResultOut,
+        tags=["admin_bi"],
+    )
+    def post_admin_bulk_import(
+        store_id: UUID,
+        payload: BulkImportRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> BulkImportResultOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            role, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_edit_prices:
+                raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+            return preview_or_apply_bulk_import(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                actor_role=role,
+                filename=payload.filename,
+                content_base64=payload.content_base64,
+                dry_run=payload.dry_run,
+            )
 
     return app
 

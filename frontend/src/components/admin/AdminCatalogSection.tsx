@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
   ApiError,
+  type BulkImportResult,
   type CanonicalUnit,
   type Ingredient,
   type NearExpiryBatch,
@@ -13,6 +14,7 @@ import {
   type StoreFeatureFlags,
   type WasteLog,
 } from "../../lib/api";
+import { downloadBulkProductTemplate, downloadExcelCsv } from "../../lib/csvExport";
 import { uploadStoreMedia } from "../../lib/mediaUpload";
 import { pickLocalized, type Lang } from "../../lib/i18n";
 import { CloseIcon } from "../Icons";
@@ -112,6 +114,76 @@ export function AdminCatalogSection({
   const [uploading, setUploading] = useState(false);
   const [ingQuery, setIngQuery] = useState("");
   const [ingResults, setIngResults] = useState<Ingredient[]>([]);
+
+  // Bulk Excel/CSV import modal state
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkFileName, setBulkFileName] = useState("");
+  const [bulkBase64, setBulkBase64] = useState("");
+  const [bulkResult, setBulkResult] = useState<BulkImportResult | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  const handleBulkFileChange = async (file: File | null) => {
+    if (!file) return;
+    setBulkBusy(true);
+    setBulkResult(null);
+    onNotice(null);
+    try {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Read error"));
+        reader.readAsDataURL(file);
+      });
+      setBulkFileName(file.name);
+      setBulkBase64(b64);
+      const preview = await api.bulkImportAdminProducts(
+        storeId,
+        { filename: file.name, content_base64: b64, dry_run: true },
+        token,
+      );
+      setBulkResult(preview);
+    } catch (err) {
+      onNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Failed to parse file" });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleApplyBulkImport = async () => {
+    if (!bulkFileName || !bulkBase64) return;
+    setBulkBusy(true);
+    try {
+      const applied = await api.bulkImportAdminProducts(
+        storeId,
+        { filename: bulkFileName, content_base64: bulkBase64, dry_run: false },
+        token,
+      );
+      setBulkResult(applied);
+      onNotice({
+        tone: "ok",
+        text: isEn
+          ? `Imported ${applied.applied_created} new & updated ${applied.applied_updated} products!`
+          : `تم استيراد ${applied.applied_created} منتج جديد وتحديث ${applied.applied_updated} منتج بنجاح!`,
+      });
+      await onRefresh();
+    } catch (err) {
+      onNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Import failed" });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const exportCatalogCsv = () => {
+    downloadExcelCsv(
+      "foodwise-catalog.csv",
+      ["Name AR", "Name EN", "Category", "Barcode", "Price EGP", "Cost EGP", "Discount %", "Gross Margin %", "Sellable Qty", "Image URL"],
+      margins.map((r) => [
+        r.name_ar, r.name_en ?? "", r.category ?? "", r.barcode ?? "",
+        r.price_egp, r.cost_price_egp, r.markdown_pct, r.gross_margin_pct ?? "",
+        r.sellable_qty, r.image_url ?? "",
+      ]),
+    );
+  };
 
   useEffect(() => {
     setOfferEdits(
@@ -408,14 +480,39 @@ export function AdminCatalogSection({
             {isEn ? "Near-Expiry, Waste & Refunds" : "قرب الانتهاء والهالك والمرتجعات"}
           </button>
         </div>
-        {subView === "catalog" && perms.can_edit_prices && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="min-h-10 rounded-xl bg-brand px-4 text-xs font-extrabold text-white shadow-xs hover:bg-brand-hover"
-          >
-            {isEn ? "+ Add New Product" : "+ إضافة منتج جديد"}
-          </button>
+        {subView === "catalog" && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={exportCatalogCsv}
+              className="min-h-10 rounded-xl border bg-white px-3.5 text-xs font-bold text-ink hover:bg-canvas"
+            >
+              {isEn ? "Export CSV" : "تصدير الكتالوج"}
+            </button>
+            {perms.can_edit_prices && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkResult(null);
+                    setBulkFileName("");
+                    setBulkBase64("");
+                    setBulkOpen(true);
+                  }}
+                  className="min-h-10 rounded-xl border border-brand/35 bg-brand-soft px-3.5 text-xs font-extrabold text-brand hover:bg-brand hover:text-white"
+                >
+                  {isEn ? "Import Excel / CSV" : "استيراد Excel / CSV"}
+                </button>
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="min-h-10 rounded-xl bg-brand px-4 text-xs font-extrabold text-white shadow-xs hover:bg-brand-hover"
+                >
+                  {isEn ? "+ Add New Product" : "+ إضافة منتج جديد"}
+                </button>
+              </>
+            )}
+          </div>
         )}
       </div>
 
@@ -794,6 +891,129 @@ export function AdminCatalogSection({
                 </div>
               ))}
             </section>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Excel/CSV Import Modal */}
+      {bulkOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => setBulkOpen(false)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-extrabold text-ink">
+                  {isEn ? "Bulk Import Products (Excel .xlsx / CSV)" : "استيراد المنتجات بشيت Excel / CSV"}
+                </h3>
+                <p className="text-xs text-muted">
+                  {isEn
+                    ? "Preview rows & image URLs before saving to your store."
+                    : "معاينة كاملة للصفوف وروابط الصور والأخطاء قبل الحفظ الفعلي."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl border text-muted"
+              >
+                <CloseIcon className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border bg-canvas/45 p-4 text-xs">
+              <button
+                type="button"
+                onClick={downloadBulkProductTemplate}
+                className="min-h-9 rounded-xl border border-brand/35 bg-white px-4 font-bold text-brand hover:bg-brand-soft"
+              >
+                {isEn ? "Download Template" : "تحميل قالب جاهز"}
+              </button>
+              <input
+                type="file"
+                accept=".xlsx,.csv"
+                disabled={bulkBusy}
+                onChange={(e) => void handleBulkFileChange(e.target.files?.[0] ?? null)}
+              />
+              {bulkBusy && <span className="font-bold text-brand">جاري المعالجة…</span>}
+            </div>
+
+            {bulkResult && (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap gap-2">
+                  <span className="rounded-full bg-canvas px-3 py-1 font-bold">
+                    {isEn ? `Total: ${bulkResult.total_rows}` : `الإجمالي: ${bulkResult.total_rows}`}
+                  </span>
+                  <span className="rounded-full bg-safe-soft px-3 py-1 font-bold text-safe">
+                    {isEn ? `New: ${bulkResult.new_count}` : `جديد: ${bulkResult.new_count}`}
+                  </span>
+                  <span className="rounded-full bg-brand-soft px-3 py-1 font-bold text-brand">
+                    {isEn ? `Update: ${bulkResult.update_count}` : `تحديث: ${bulkResult.update_count}`}
+                  </span>
+                  {bulkResult.error_count > 0 && (
+                    <span className="rounded-full bg-danger-soft px-3 py-1 font-bold text-danger">
+                      {isEn ? `Errors: ${bulkResult.error_count}` : `أخطاء: ${bulkResult.error_count}`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="max-h-64 overflow-auto rounded-xl border">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-canvas text-muted">
+                      <tr>
+                        <th className="p-2 text-start">#</th>
+                        <th className="p-2 text-start">{isEn ? "Image" : "صورة"}</th>
+                        <th className="p-2 text-start">{isEn ? "Product" : "المنتج"}</th>
+                        <th className="p-2 text-start">{isEn ? "Price/Cost" : "سعر/تكلفة"}</th>
+                        <th className="p-2 text-start">{isEn ? "Status" : "الحالة"}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {bulkResult.rows.map((row) => (
+                        <tr key={row.row_number} className={row.action === "error" ? "bg-danger-soft/35" : ""}>
+                          <td className="p-2">{row.row_number}</td>
+                          <td className="p-2">
+                            {row.image_url ? (
+                              <img src={row.image_url} alt="" className="h-8 w-8 rounded object-cover" />
+                            ) : "—"}
+                          </td>
+                          <td className="p-2 font-bold">{row.name_ar || "—"}</td>
+                          <td className="p-2">{row.price_egp ?? "—"} / {row.cost_price_egp ?? "—"}</td>
+                          <td className="p-2">
+                            {row.action === "error" ? (
+                              <span className="font-bold text-danger">{row.error}</span>
+                            ) : row.action === "update" ? (
+                              <span className="font-bold text-brand">{isEn ? "Update" : "تحديث"}</span>
+                            ) : (
+                              <span className="font-bold text-safe">{isEn ? "Create" : "جديد"}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {bulkResult.dry_run && bulkResult.valid_rows > 0 && (
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => void handleApplyBulkImport()}
+                      className="min-h-10 rounded-xl bg-brand px-6 font-extrabold text-white"
+                    >
+                      {isEn
+                        ? `Confirm Import (${bulkResult.valid_rows} rows)`
+                        : `تأكيد الاستيراد (${bulkResult.valid_rows} صف صالح)`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -42,7 +42,15 @@ AgeGroup = Literal["infant", "child", "teen", "adult", "senior"]
 MemberProfileStatus = Literal["active", "away", "moved_out", "passed_away"]
 RecipeInteractionEvent = Literal["view", "save", "cook", "skip", "dislike"]
 PaymentMethod = Literal["cod", "instapay", "wallet"]
-OrderStatus = Literal["pending", "confirmed", "picking", "packed", "cancelled"]
+OrderStatus = Literal[
+    "pending",
+    "confirmed",
+    "picking",
+    "packed",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+]
 ConstraintType = Literal["allergen", "diet"]
 ConstraintSeverity = Literal["strict", "avoid"]
 AllergenCode = Literal[
@@ -799,6 +807,7 @@ class StoreFeatureFlags(_ReadModel):
     enable_fefo_batches: bool = True
     require_barcode_scan: bool = True
     enable_substitutions: bool = True
+    require_manual_order_confirm: bool = True
     enable_cod: bool = True
     enable_instapay: bool = True
     enable_promo_banners: bool = True
@@ -920,6 +929,10 @@ class OrderOut(_ReadModel):
     order_discount_egp: Decimal
     customer_delivery_fee_egp: Decimal
     payable_total_egp: Decimal
+    dispatched_at: datetime | None = None
+    delivered_at: datetime | None = None
+    driver_name: str | None = None
+    driver_phone: str | None = None
     created_at: datetime
     items: list[CustomerOrderItemOut] = Field(default_factory=list)
     reservations_count: int = 0
@@ -1225,8 +1238,17 @@ class PickerOrderOut(_ReadModel):
     confirmed_at: datetime | None = None
     picking_started_at: datetime | None = None
     packed_at: datetime | None = None
+    dispatched_at: datetime | None = None
+    delivered_at: datetime | None = None
+    driver_name: str | None = None
+    driver_phone: str | None = None
     created_at: datetime
     items: list[PickerOrderItemOut] = Field(default_factory=list)
+
+
+class OrderDispatchRequest(_StrictInput):
+    driver_name: str | None = Field(default=None, max_length=120)
+    driver_phone: str | None = Field(default=None, max_length=32)
 
 
 class PickerAllocateRequest(_StrictInput):
@@ -1665,3 +1687,118 @@ class CustomerFeedbackOut(_ReadModel):
 class CustomerFeedbackAdminUpdate(_StrictInput):
     status: FeedbackStatus | None = None
     admin_note: str | None = Field(default=None, max_length=600)
+
+
+# ---------------------------------------------------------------------------
+# Payroll, Operating Expenses, Supplier Purchases & Bulk Import (0003l)
+# ---------------------------------------------------------------------------
+ExpenseCategory = Literal[
+    "payroll", "rent", "utilities", "packaging",
+    "marketing", "maintenance", "delivery", "other",
+]
+ExpensePaymentMethod = Literal["cash", "bank_transfer", "instapay", "petty_cash"]
+PurchasePaymentStatus = Literal["paid", "partial", "credit"]
+
+
+class StoreExpenseCreate(_StrictInput):
+    category: ExpenseCategory
+    title: str = Field(min_length=2, max_length=180)
+    payee_name: str | None = Field(default=None, max_length=120)
+    amount_egp: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    expense_date: date | None = None
+    payment_method: ExpensePaymentMethod = "cash"
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class StoreExpenseOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    category: ExpenseCategory
+    title: str
+    payee_name: str | None = None
+    amount_egp: Decimal
+    expense_date: date
+    payment_method: ExpensePaymentMethod
+    notes: str | None = None
+    created_by: UUID | None = None
+    created_at: datetime
+
+
+class SupplierPurchaseCreate(_StrictInput):
+    store_offer_id: UUID | None = None
+    product_name_snapshot: str = Field(min_length=1, max_length=200)
+    supplier_name: str = Field(min_length=1, max_length=160)
+    invoice_number: str | None = Field(default=None, max_length=80)
+    qty: int = Field(gt=0, le=50000)
+    unit_cost_egp: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    purchase_date: date | None = None
+    expires_at: date | None = None
+    payment_status: PurchasePaymentStatus = "paid"
+    paid_amount_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class SupplierPurchasePaymentUpdate(_StrictInput):
+    payment_status: PurchasePaymentStatus
+    paid_amount_egp: Decimal = Field(ge=Decimal("0"), max_digits=12, decimal_places=2)
+
+
+class SupplierPurchaseOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    store_offer_id: UUID | None = None
+    product_name_snapshot: str
+    supplier_name: str
+    invoice_number: str | None = None
+    qty: int
+    unit_cost_egp: Decimal
+    total_cost_egp: Decimal
+    purchase_date: date
+    expires_at: date | None = None
+    payment_status: PurchasePaymentStatus
+    paid_amount_egp: Decimal
+    batch_id: UUID | None = None
+    notes: str | None = None
+    created_by: UUID | None = None
+    created_at: datetime
+
+
+class StoreFinanceSummaryOut(BaseModel):
+    store_id: UUID
+    days: int
+    total_payroll_egp: Decimal
+    total_other_expenses_egp: Decimal
+    total_expenses_egp: Decimal
+    total_purchases_egp: Decimal
+    purchases_cash_paid_egp: Decimal
+    purchases_credit_due_egp: Decimal
+
+
+class BulkImportRequest(_StrictInput):
+    filename: str = Field(min_length=3, max_length=180)
+    content_base64: str = Field(min_length=4, max_length=6_000_000)
+    dry_run: bool = True
+
+
+class BulkImportRowPreview(BaseModel):
+    row_number: int
+    action: Literal["create", "update", "error"]
+    name_ar: str = ""
+    barcode: str | None = None
+    price_egp: str | None = None
+    cost_price_egp: str | None = None
+    initial_qty: int = 0
+    image_url: str | None = None
+    error: str | None = None
+
+
+class BulkImportResultOut(BaseModel):
+    dry_run: bool
+    total_rows: int
+    valid_rows: int
+    new_count: int
+    update_count: int
+    error_count: int
+    applied_created: int = 0
+    applied_updated: int = 0
+    rows: list[BulkImportRowPreview] = Field(default_factory=list)

@@ -844,6 +844,53 @@ export function StorefrontPanel({
                     </strong>
                   </div>
 
+                  {order.status !== "cancelled" && (() => {
+                    const steps: Array<{ key: OrderOut["status"]; ar: string; en: string }> = [
+                      { key: "pending", ar: "بانتظار التأكيد", en: "Pending" },
+                      { key: "confirmed", ar: "استُلم بالمخزن", en: "Received" },
+                      { key: "picking", ar: "تحضير وتغليف", en: "Preparing" },
+                      { key: "packed", ar: "جاهز للتوصيل", en: "Packed" },
+                      { key: "out_for_delivery", ar: "في الطريق", en: "On the way" },
+                      { key: "delivered", ar: "تم التسليم", en: "Delivered" },
+                    ];
+                    const currentIdx = steps.findIndex((s) => s.key === order.status);
+                    return (
+                      <div className="space-y-1.5 rounded-xl bg-white/80 p-3">
+                        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                          {steps.map((st, idx) => {
+                            const done = idx <= currentIdx;
+                            return (
+                              <div key={st.key} className="flex flex-col items-center gap-1 text-center">
+                                <span
+                                  className={`h-1.5 w-full rounded-full ${
+                                    done ? "bg-safe" : "bg-line"
+                                  }`}
+                                />
+                                <span
+                                  className={`text-[10px] font-bold leading-tight ${
+                                    idx === currentIdx
+                                      ? "text-brand"
+                                      : done
+                                        ? "text-safe"
+                                        : "text-muted/70"
+                                  }`}
+                                >
+                                  {lang === "ar" ? st.ar : st.en}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {order.status === "out_for_delivery" && (order.driver_name || order.driver_phone) && (
+                          <p className="text-[11px] font-bold text-ink">
+                            🛵 {lang === "ar" ? "المندوب:" : "Driver:"} {order.driver_name || "—"}{" "}
+                            {order.driver_phone ? `· ${order.driver_phone}` : ""}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {order.items.length > 0 && (
                     <p className="text-xs leading-relaxed text-muted">
                       {order.items

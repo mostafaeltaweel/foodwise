@@ -616,7 +616,7 @@ def checkout_open_cart(
     )
 
     final_status = order_row["status"]
-    if payload.payment_method == "cod":
+    if payload.payment_method == "cod" and not flags.require_manual_order_confirm:
         confirmed = conn.execute(
             """
             UPDATE public.orders
@@ -675,7 +675,8 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
         SELECT
             o.id, o.order_number, o.store_id, o.household_id, o.status, o.payment_method,
             o.gross_sales_egp, o.order_discount_egp, o.customer_delivery_fee_egp,
-            o.payable_total_egp, o.created_at,
+            o.payable_total_egp, o.dispatched_at, o.delivered_at, o.driver_name, o.driver_phone,
+            o.created_at,
             (ois.order_id IS NOT NULL) AS inventory_synced
         FROM public.orders o
         LEFT JOIN public.order_inventory_syncs ois ON ois.order_id = o.id
@@ -763,6 +764,10 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
             order_discount_egp=Decimal(str(row["order_discount_egp"])).quantize(_QUANT),
             customer_delivery_fee_egp=Decimal(str(row["customer_delivery_fee_egp"])).quantize(_QUANT),
             payable_total_egp=Decimal(str(row["payable_total_egp"])).quantize(_QUANT),
+            dispatched_at=row.get("dispatched_at"),
+            delivered_at=row.get("delivered_at"),
+            driver_name=row.get("driver_name"),
+            driver_phone=row.get("driver_phone"),
             created_at=row["created_at"],
             items=items_by_order.get(row["id"], []),
             reservations_count=0,
