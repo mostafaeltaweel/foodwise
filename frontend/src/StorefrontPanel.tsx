@@ -456,7 +456,10 @@ export function StorefrontPanel({
             type="button"
             role="tab"
             aria-selected={view === "catalog"}
-            onClick={() => setView("catalog")}
+            onClick={() => {
+              setError(null);
+              setView("catalog");
+            }}
             className={`flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold transition-colors sm:text-sm ${
               view === "catalog" ? "bg-white text-brand shadow-xs" : "text-muted hover:text-ink"
             }`}
@@ -470,7 +473,10 @@ export function StorefrontPanel({
             type="button"
             role="tab"
             aria-selected={view === "orders"}
-            onClick={() => setView("orders")}
+            onClick={() => {
+              setError(null);
+              setView("orders");
+            }}
             className={`flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold transition-colors sm:text-sm ${
               view === "orders" ? "bg-white text-brand shadow-xs" : "text-muted hover:text-ink"
             }`}
@@ -712,7 +718,10 @@ export function StorefrontPanel({
             </h3>
             <button
               type="button"
-              onClick={() => setView("catalog")}
+              onClick={() => {
+              setError(null);
+              setView("catalog");
+            }}
               className="text-xs font-bold text-brand hover:underline"
             >
               {lang === "ar" ? "تصفح المنتجات" : "Browse products"}
@@ -736,7 +745,10 @@ export function StorefrontPanel({
               <p className="text-sm font-semibold text-ink">{t.noOrders}</p>
               <button
                 type="button"
-                onClick={() => setView("catalog")}
+                onClick={() => {
+              setError(null);
+              setView("catalog");
+            }}
                 className="min-h-10 rounded-xl bg-brand px-5 text-xs font-bold text-white hover:bg-brand-hover"
               >
                 {lang === "ar" ? "ابدأ التسوق" : "Start shopping"}

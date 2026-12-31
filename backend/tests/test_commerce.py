@@ -191,6 +191,8 @@ def test_checkout_open_cart_computes_exact_decimal_totals_and_hides_cost() -> No
                 "unit_price_egp": Decimal("100.00"),
                 "item_discount_egp": Decimal("20.00"),
             }
+        elif "UPDATE public.orders" in sql:
+            res.fetchone.return_value = {"status": "confirmed"}
         return res
 
     conn.execute.side_effect = fake_execute
@@ -205,6 +207,7 @@ def test_checkout_open_cart_computes_exact_decimal_totals_and_hides_cost() -> No
         )
 
     assert mock_reserve.called
+    assert order.status == "confirmed"
     assert order.payable_total_egp == Decimal("205.00")
     assert order.reservations_count == 1
     dumped = order.model_dump()

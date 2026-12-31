@@ -534,6 +534,19 @@ def checkout_open_cart(
         order_id=order_id,
     )
 
+    final_status = order_row["status"]
+    if payload.payment_method == "cod":
+        confirmed = conn.execute(
+            """
+            UPDATE public.orders
+            SET status = 'confirmed'
+            WHERE id = %s AND customer_id = %s
+            RETURNING status
+            """,
+            (order_id, actor_user_id),
+        ).fetchone()
+        final_status = confirmed["status"] if confirmed else "confirmed"
+
     conn.execute(
         """
         UPDATE public.carts
@@ -548,7 +561,7 @@ def checkout_open_cart(
         order_number=order_row["order_number"],
         store_id=order_row["store_id"],
         household_id=order_row["household_id"],
-        status=order_row["status"],
+        status=final_status,
         payment_method=order_row["payment_method"],
         gross_sales_egp=Decimal(str(order_row["gross_sales_egp"])).quantize(_QUANT),
         order_discount_egp=Decimal(str(order_row["order_discount_egp"])).quantize(_QUANT),

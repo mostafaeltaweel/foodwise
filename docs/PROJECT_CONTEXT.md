@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 12 Files / 14 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 13 Files / 15 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -35,6 +35,7 @@
 | `0003e_custom_pantry_and_market_prices.sql` | Adds `user_inventory.custom_item_name` + 3 inactive allergen-unclassified `custom-pantry-*` sentinels (`v_user_inventory_status` recreated `security_invoker`), RLS-protected `public.household_ingredient_prices` market price book, `shopping_list_items.pricing_source`/`pack_size_value`, and allows active household members to edit existing household meal plans. |
 | `0003f_store_ops_and_admin_bi.sql` | Applied as 3 cohesive migrations (`core`, `functions`, `rls_grants`): dedicated `foodwise_ops` non-login/non-`BYPASSRLS` role, substitution proposal columns + `v_customer_order_items` (`security_invoker`), customer-approved substitution append support in triggers, `fn_authorized_daily_profit` (6-state P&L) + `v_daily_profit_summary` (`security_invoker`), `fn_find_profile_id_by_email` (`can_manage_staff` gated), `fn_is_any_active_store_staff`, and scoped `foodwise_ops` RLS policies. |
 | `0003g_perf_indexes_and_rls_merge.sql` | Merges duplicate permissive `SELECT` policies for `foodwise_backend` on `public.stores` & `public.store_offers` (`0` duplicate warnings) and adds 19 covering FK indexes across commerce/ops tables. |
+| `0003h_fix_checkout_grants_and_view_hardening.sql` | Grants `foodwise_backend` `SELECT (name_ar, name_en)` on `public.stores` (required by `security_invoker` `v_public_stores` during checkout) and revokes unintended write grants on read-only views (`v_customer_order_items`, `v_public_store_offers`) from `authenticated`. |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.
