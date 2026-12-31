@@ -33,15 +33,22 @@ from app.schemas import (
     StaffMembershipOut,
     StaffMemberUpdate,
     StaffPermissionsOut,
+    StoreBannerCreate,
+    StoreBannerOut,
+    StoreBannerUpdate,
     StoreBatchReceiveCreate,
     StoreBootstrapStatusOut,
+    StoreFeatureFlags,
     StoreOfferAdminUpdate,
+    StoreOfferCatalogUpdate,
+    StoreProductCreate,
     StoreSettingsOut,
     StoreSettingsUpdate,
     WasteLogOut,
     WhatIfSimulationOut,
     WhatIfSimulationRequest,
 )
+from app.services.observability import log_transaction_event
 from app.services.store_ops import (
     ALLOWLISTED_PERMISSIONS,
     StoreOpsError,
@@ -600,7 +607,10 @@ def list_sku_margin_health(
         """
         SELECT
             so.id AS store_offer_id, so.store_id, so.product_id,
-            p.name_ar, p.name_en, p.barcode,
+            p.name_ar, p.name_en, p.brand, p.category, p.barcode,
+            p.pack_size_value, p.pack_size_unit, p.is_perishable, p.image_url,
+            pim.ingredient_id AS primary_ingredient_id,
+            ing.name_ar AS primary_ingredient_name_ar,
             so.price_egp, so.cost_price_egp, so.markdown_pct, so.min_margin_pct,
             so.on_hand_qty, so.reserved_qty,
             app_private.fn_public_sellable_qty(so.id) AS sellable_qty,
@@ -608,6 +618,13 @@ def list_sku_margin_health(
         FROM public.store_offers so
         JOIN public.products p ON p.id = so.product_id
         LEFT JOIN public.v_sku_margin_health m ON m.store_offer_id = so.id
+        LEFT JOIN LATERAL (
+            SELECT m2.ingredient_id
+            FROM public.product_ingredient_matches m2
+            WHERE m2.product_id = p.id AND m2.is_primary = true
+            LIMIT 1
+        ) pim ON true
+        LEFT JOIN public.ingredients ing ON ing.id = pim.ingredient_id
         WHERE so.store_id = %s
         ORDER BY
             CASE m.margin_status WHEN 'loss' THEN 0 WHEN 'low_margin' THEN 1 ELSE 2 END,
@@ -622,7 +639,19 @@ def list_sku_margin_health(
             product_id=r["product_id"],
             name_ar=r["name_ar"],
             name_en=r.get("name_en"),
+            brand=r.get("brand"),
+            category=r.get("category"),
             barcode=r.get("barcode"),
+            pack_size_value=(
+                Decimal(str(r["pack_size_value"]))
+                if r.get("pack_size_value") is not None
+                else None
+            ),
+            pack_size_unit=r.get("pack_size_unit"),
+            is_perishable=bool(r.get("is_perishable", False)),
+            image_url=r.get("image_url"),
+            primary_ingredient_id=r.get("primary_ingredient_id"),
+            primary_ingredient_name_ar=r.get("primary_ingredient_name_ar"),
             price_egp=Decimal(str(r["price_egp"])).quantize(_MONEY_QUANT),
             cost_price_egp=Decimal(str(r["cost_price_egp"])).quantize(_MONEY_QUANT),
             markdown_pct=Decimal(str(r["markdown_pct"])).quantize(_MONEY_QUANT),
@@ -1042,13 +1071,480 @@ def record_refund_adjustment(
     )
 
 
+ALLOWED_FEATURE_FLAG_KEYS = frozenset(StoreFeatureFlags.model_fields.keys())
+
+
+def merge_feature_flags(
+    existing: Mapping[str, Any] | None,
+    updates: Mapping[str, Any] | None,
+) -> dict[str, bool]:
+    """Validate allowlisted feature flags and merge updates over existing flags."""
+    defaults = StoreFeatureFlags().model_dump()
+    merged: dict[str, bool] = {
+        k: bool((existing or {}).get(k, defaults[k]))
+        for k in ALLOWED_FEATURE_FLAG_KEYS
+    }
+    for key, val in (updates or {}).items():
+        if key not in ALLOWED_FEATURE_FLAG_KEYS:
+            raise StoreOpsError(f"Unknown feature flag: {key}")
+        if not isinstance(val, bool):
+            raise StoreOpsError(f"Feature flag '{key}' must be boolean")
+        merged[key] = val
+    return merged
+
+
+def _safe_image_url(url: str | None) -> str | None:
+    if not url or not url.strip():
+        return None
+    cleaned = url.strip()
+    if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        raise StoreOpsError("رابط الصورة يجب أن يبدأ بـ https:// أو http://")
+    return cleaned
+
+
+def create_store_product_and_offer(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    payload: StoreProductCreate,
+) -> dict[str, Any]:
+    """Create a product, optional primary ingredient match, offer, and initial stock."""
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_edit_prices:
+        raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+
+    barcode_clean = payload.barcode.strip() if payload.barcode and payload.barcode.strip() else None
+    image_clean = _safe_image_url(payload.image_url)
+    canonical_qty = (
+        payload.pack_size_value
+        if payload.pack_size_unit in ("g", "ml")
+        else None
+    )
+
+    product = conn.execute(
+        """
+        INSERT INTO public.products (
+            barcode, name_ar, name_en, brand, category,
+            pack_size_value, pack_size_unit, pack_size_canonical_g_ml,
+            is_perishable, image_url, data_source, is_estimated, is_verified
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'local_store', false, false)
+        RETURNING id
+        """,
+        (
+            barcode_clean,
+            payload.name_ar.strip(),
+            payload.name_en.strip() if payload.name_en and payload.name_en.strip() else None,
+            payload.brand.strip() if payload.brand and payload.brand.strip() else None,
+            payload.category.strip() if payload.category and payload.category.strip() else None,
+            payload.pack_size_value,
+            payload.pack_size_unit,
+            canonical_qty,
+            payload.is_perishable,
+            image_clean,
+        ),
+    ).fetchone()
+    product_id: UUID = product["id"]
+
+    if payload.primary_ingredient_id is not None:
+        conn.execute(
+            """
+            INSERT INTO public.product_ingredient_matches (
+                product_id, ingredient_id, match_confidence, is_primary, is_verified
+            )
+            VALUES (%s, %s, 1.00, true, false)
+            """,
+            (product_id, payload.primary_ingredient_id),
+        )
+
+    offer = conn.execute(
+        """
+        INSERT INTO public.store_offers (
+            store_id, product_id, price_egp, cost_price_egp,
+            on_hand_qty, reserved_qty, markdown_pct, min_margin_pct, is_active
+        )
+        VALUES (%s, %s, %s, %s, %s, 0, %s, %s, %s)
+        RETURNING id
+        """,
+        (
+            store_id,
+            product_id,
+            payload.price_egp.quantize(_MONEY_QUANT),
+            payload.cost_price_egp.quantize(_MONEY_QUANT),
+            payload.initial_qty,
+            payload.markdown_pct.quantize(_MONEY_QUANT),
+            payload.min_margin_pct.quantize(_MONEY_QUANT) if payload.min_margin_pct is not None else None,
+            payload.is_active,
+        ),
+    ).fetchone()
+    offer_id: UUID = offer["id"]
+
+    if payload.initial_qty > 0:
+        settings_row = conn.execute(
+            "SELECT feature_flags FROM public.store_settings WHERE store_id = %s",
+            (store_id,),
+        ).fetchone()
+        fefo_on = bool(((settings_row.get("feature_flags") if settings_row else None) or {}).get("enable_fefo_batches", True))
+        if fefo_on or payload.initial_expires_at is not None:
+            exp_date = payload.initial_expires_at or datetime.now(_CAIRO_TZ).date().replace(
+                year=datetime.now(_CAIRO_TZ).year + 1
+            )
+            conn.execute(
+                """
+                INSERT INTO public.store_inventory_batches (
+                    store_id, store_offer_id, lot_code, on_hand_qty,
+                    expires_at, verification_status, unit_cost_egp
+                )
+                VALUES (%s, %s, %s, %s, %s, 'verified', %s)
+                """,
+                (
+                    store_id,
+                    offer_id,
+                    payload.initial_lot_code.strip() if payload.initial_lot_code else "INIT-01",
+                    payload.initial_qty,
+                    exp_date,
+                    payload.cost_price_egp.quantize(_MONEY_QUANT),
+                ),
+            )
+
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="catalog.product_created",
+        entity_type="store_offer",
+        entity_id=offer_id,
+        after_json={
+            "product_id": str(product_id),
+            "name_ar": payload.name_ar.strip(),
+            "price_egp": str(payload.price_egp),
+            "initial_qty": payload.initial_qty,
+        },
+    )
+    log_transaction_event(
+        conn,
+        event_type="catalog.product_created",
+        user_id=actor_user_id,
+        store_id=store_id,
+        details={"name_ar": payload.name_ar.strip(), "price_egp": str(payload.price_egp)},
+    )
+    return {"product_id": str(product_id), "store_offer_id": str(offer_id)}
+
+
+def update_store_offer_catalog(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    offer_id: UUID,
+    payload: StoreOfferCatalogUpdate,
+) -> dict[str, Any]:
+    """Update product details, image, pricing, discount, ingredient link & simple stock qty."""
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_edit_prices:
+        raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+
+    row = conn.execute(
+        """
+        SELECT so.id, so.product_id, so.price_egp, so.cost_price_egp,
+               so.on_hand_qty, so.reserved_qty, so.markdown_pct, so.is_active
+        FROM public.store_offers so
+        WHERE so.id = %s AND so.store_id = %s
+        FOR UPDATE
+        """,
+        (offer_id, store_id),
+    ).fetchone()
+    if row is None:
+        raise StoreOpsNotFoundError("Store offer not found")
+    product_id: UUID = row["product_id"]
+
+    # Product field updates
+    prod_sets: list[str] = []
+    prod_params: list[Any] = []
+    if "name_ar" in payload.model_fields_set and payload.name_ar is not None:
+        prod_sets.append("name_ar = %s")
+        prod_params.append(payload.name_ar.strip())
+    for txt_field in ("name_en", "brand", "category", "barcode"):
+        if txt_field in payload.model_fields_set:
+            val = getattr(payload, txt_field)
+            prod_sets.append(f"{txt_field} = %s")
+            prod_params.append(val.strip() if isinstance(val, str) and val.strip() else None)
+    if "image_url" in payload.model_fields_set:
+        prod_sets.append("image_url = %s")
+        prod_params.append(_safe_image_url(payload.image_url))
+    if "pack_size_value" in payload.model_fields_set and payload.pack_size_value is not None:
+        prod_sets.append("pack_size_value = %s")
+        prod_params.append(payload.pack_size_value)
+    if "pack_size_unit" in payload.model_fields_set and payload.pack_size_unit is not None:
+        prod_sets.append("pack_size_unit = %s")
+        prod_params.append(payload.pack_size_unit)
+    if "is_perishable" in payload.model_fields_set and payload.is_perishable is not None:
+        prod_sets.append("is_perishable = %s")
+        prod_params.append(payload.is_perishable)
+
+    if prod_sets:
+        prod_params.append(product_id)
+        conn.execute(
+            f"UPDATE public.products SET {', '.join(prod_sets)}, updated_at = now() WHERE id = %s",
+            tuple(prod_params),
+        )
+
+    if "primary_ingredient_id" in payload.model_fields_set:
+        conn.execute(
+            "DELETE FROM public.product_ingredient_matches WHERE product_id = %s AND is_primary = true",
+            (product_id,),
+        )
+        if payload.primary_ingredient_id is not None:
+            conn.execute(
+                """
+                INSERT INTO public.product_ingredient_matches (
+                    product_id, ingredient_id, match_confidence, is_primary, is_verified
+                )
+                VALUES (%s, %s, 1.00, true, false)
+                ON CONFLICT (product_id, ingredient_id) DO UPDATE SET is_primary = true
+                """,
+                (product_id, payload.primary_ingredient_id),
+            )
+
+    offer_sets: list[str] = []
+    offer_params: list[Any] = []
+    after_snapshot: dict[str, Any] = {}
+    for f in ("price_egp", "cost_price_egp", "markdown_pct", "min_margin_pct", "is_active"):
+        if f in payload.model_fields_set:
+            val = getattr(payload, f)
+            offer_sets.append(f"{f} = %s")
+            offer_params.append(val)
+            after_snapshot[f] = str(val) if isinstance(val, Decimal) else val
+    if "on_hand_qty" in payload.model_fields_set and payload.on_hand_qty is not None:
+        if payload.on_hand_qty < int(row["reserved_qty"]):
+            raise StoreOpsError(
+                f"لا يمكن تقليل الكمية عن المحجوز للطلبات ({row['reserved_qty']})."
+            )
+        offer_sets.append("on_hand_qty = %s")
+        offer_params.append(payload.on_hand_qty)
+        after_snapshot["on_hand_qty"] = payload.on_hand_qty
+
+    if offer_sets:
+        offer_params.extend([offer_id, store_id])
+        conn.execute(
+            f"UPDATE public.store_offers SET {', '.join(offer_sets)} WHERE id = %s AND store_id = %s",
+            tuple(offer_params),
+        )
+
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="catalog.offer_updated",
+        entity_type="store_offer",
+        entity_id=offer_id,
+        after_json=after_snapshot or {"product_updated": True},
+    )
+    log_transaction_event(
+        conn,
+        event_type="catalog.offer_updated",
+        user_id=actor_user_id,
+        store_id=store_id,
+        details={"store_offer_id": str(offer_id), **after_snapshot},
+    )
+    return {"store_offer_id": str(offer_id), "updated": True}
+
+
+def list_public_store_banners(conn: Any, *, store_id: UUID) -> list[StoreBannerOut]:
+    rows = conn.execute(
+        """
+        SELECT
+            id, store_id, title_ar, title_en, subtitle_ar, subtitle_en,
+            badge_text_ar, badge_text_en, image_url, gradient_theme,
+            cta_target, cta_value, sort_order, starts_at, ends_at,
+            is_active, created_at, updated_at
+        FROM public.store_banners
+        WHERE store_id = %s
+          AND is_active = true
+          AND (starts_at IS NULL OR starts_at <= now())
+          AND (ends_at IS NULL OR ends_at >= now())
+        ORDER BY sort_order ASC, created_at DESC
+        LIMIT 12
+        """,
+        (store_id,),
+    ).fetchall()
+    return [StoreBannerOut.model_validate(r) for r in rows]
+
+
+def list_admin_store_banners(
+    conn: Any, *, store_id: UUID, actor_user_id: UUID
+) -> list[StoreBannerOut]:
+    _get_actor_permissions(conn, store_id, actor_user_id)
+    rows = conn.execute(
+        """
+        SELECT
+            id, store_id, title_ar, title_en, subtitle_ar, subtitle_en,
+            badge_text_ar, badge_text_en, image_url, gradient_theme,
+            cta_target, cta_value, sort_order, starts_at, ends_at,
+            is_active, created_at, updated_at
+        FROM public.store_banners
+        WHERE store_id = %s
+        ORDER BY sort_order ASC, created_at DESC
+        """,
+        (store_id,),
+    ).fetchall()
+    return [StoreBannerOut.model_validate(r) for r in rows]
+
+
+def create_store_banner(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    payload: StoreBannerCreate,
+) -> StoreBannerOut:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_edit_prices:
+        raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+    image_clean = _safe_image_url(payload.image_url)
+    row = conn.execute(
+        """
+        INSERT INTO public.store_banners (
+            store_id, title_ar, title_en, subtitle_ar, subtitle_en,
+            badge_text_ar, badge_text_en, image_url, gradient_theme,
+            cta_target, cta_value, sort_order, starts_at, ends_at,
+            is_active, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING
+            id, store_id, title_ar, title_en, subtitle_ar, subtitle_en,
+            badge_text_ar, badge_text_en, image_url, gradient_theme,
+            cta_target, cta_value, sort_order, starts_at, ends_at,
+            is_active, created_at, updated_at
+        """,
+        (
+            store_id,
+            payload.title_ar.strip(),
+            payload.title_en.strip() if payload.title_en else None,
+            payload.subtitle_ar.strip() if payload.subtitle_ar else None,
+            payload.subtitle_en.strip() if payload.subtitle_en else None,
+            payload.badge_text_ar.strip() if payload.badge_text_ar else None,
+            payload.badge_text_en.strip() if payload.badge_text_en else None,
+            image_clean,
+            payload.gradient_theme,
+            payload.cta_target,
+            payload.cta_value.strip() if payload.cta_value else None,
+            payload.sort_order,
+            payload.starts_at,
+            payload.ends_at,
+            payload.is_active,
+            actor_user_id,
+        ),
+    ).fetchone()
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="banner.created",
+        entity_type="store_banner",
+        entity_id=row["id"],
+        after_json={"title_ar": row["title_ar"], "is_active": row["is_active"]},
+    )
+    return StoreBannerOut.model_validate(row)
+
+
+def update_store_banner(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    banner_id: UUID,
+    payload: StoreBannerUpdate,
+) -> StoreBannerOut:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_edit_prices:
+        raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+
+    sets: list[str] = ["updated_at = now()"]
+    params: list[Any] = []
+    for f in (
+        "title_ar", "title_en", "subtitle_ar", "subtitle_en",
+        "badge_text_ar", "badge_text_en", "image_url", "gradient_theme",
+        "cta_target", "cta_value", "sort_order", "starts_at", "ends_at", "is_active",
+    ):
+        if f in payload.model_fields_set:
+            val = getattr(payload, f)
+            if f == "image_url":
+                val = _safe_image_url(val)
+            elif isinstance(val, str):
+                val = val.strip() or None if f != "title_ar" else val.strip()
+            sets.append(f"{f} = %s")
+            params.append(val)
+
+    params.extend([banner_id, store_id])
+    row = conn.execute(
+        f"""
+        UPDATE public.store_banners
+        SET {', '.join(sets)}
+        WHERE id = %s AND store_id = %s
+        RETURNING
+            id, store_id, title_ar, title_en, subtitle_ar, subtitle_en,
+            badge_text_ar, badge_text_en, image_url, gradient_theme,
+            cta_target, cta_value, sort_order, starts_at, ends_at,
+            is_active, created_at, updated_at
+        """,
+        tuple(params),
+    ).fetchone()
+    if row is None:
+        raise StoreOpsNotFoundError("Banner not found")
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="banner.updated",
+        entity_type="store_banner",
+        entity_id=banner_id,
+        after_json={"title_ar": row["title_ar"], "is_active": row["is_active"]},
+    )
+    return StoreBannerOut.model_validate(row)
+
+
+def delete_store_banner(
+    conn: Any,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    banner_id: UUID,
+) -> dict[str, Any]:
+    role, perms = _get_actor_permissions(conn, store_id, actor_user_id)
+    if not perms.can_edit_prices:
+        raise StoreOpsForbiddenError("Missing can_edit_prices permission")
+    row = conn.execute(
+        "DELETE FROM public.store_banners WHERE id = %s AND store_id = %s RETURNING id",
+        (banner_id, store_id),
+    ).fetchone()
+    if row is None:
+        raise StoreOpsNotFoundError("Banner not found")
+    _write_audit(
+        conn,
+        store_id=store_id,
+        actor_id=actor_user_id,
+        actor_role=role,
+        action="banner.deleted",
+        entity_type="store_banner",
+        entity_id=banner_id,
+    )
+    return {"deleted": True, "banner_id": str(banner_id)}
+
+
 def get_store_settings(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> StoreSettingsOut:
     _get_actor_permissions(conn, store_id, actor_user_id)
     r = conn.execute(
         """
         SELECT store_id, min_margin_pct, customer_delivery_fee_egp,
+               free_delivery_threshold_egp, min_order_egp, store_is_open,
                monthly_fixed_overhead_egp, sla_pick_minutes,
-               reservation_ttl_minutes, near_expiry_days, updated_at
+               reservation_ttl_minutes, near_expiry_days, feature_flags, updated_at
         FROM public.store_settings
         WHERE store_id = %s
         """,
@@ -1060,10 +1556,18 @@ def get_store_settings(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> Sto
         store_id=r["store_id"],
         min_margin_pct=Decimal(str(r["min_margin_pct"])).quantize(_MONEY_QUANT),
         customer_delivery_fee_egp=Decimal(str(r["customer_delivery_fee_egp"])).quantize(_MONEY_QUANT),
+        free_delivery_threshold_egp=(
+            Decimal(str(r["free_delivery_threshold_egp"])).quantize(_MONEY_QUANT)
+            if r.get("free_delivery_threshold_egp") is not None
+            else None
+        ),
+        min_order_egp=Decimal(str(r.get("min_order_egp") or "0.00")).quantize(_MONEY_QUANT),
+        store_is_open=bool(r.get("store_is_open", True)),
         monthly_fixed_overhead_egp=Decimal(str(r["monthly_fixed_overhead_egp"])).quantize(_MONEY_QUANT),
         sla_pick_minutes=int(r["sla_pick_minutes"]),
         reservation_ttl_minutes=int(r["reservation_ttl_minutes"]),
         near_expiry_days=int(r["near_expiry_days"]),
+        feature_flags=StoreFeatureFlags.model_validate(r.get("feature_flags") or {}),
         updated_at=r["updated_at"],
     )
 
@@ -1081,17 +1585,37 @@ def update_store_settings(
 
     assignments: list[str] = []
     params: list[Any] = []
+    changed: dict[str, Any] = {}
     for field in (
         "min_margin_pct",
         "customer_delivery_fee_egp",
+        "free_delivery_threshold_egp",
+        "min_order_egp",
+        "store_is_open",
         "monthly_fixed_overhead_egp",
         "sla_pick_minutes",
         "reservation_ttl_minutes",
         "near_expiry_days",
     ):
-        if field in payload.model_fields_set and getattr(payload, field) is not None:
-            assignments.append(f"{field} = %s")
-            params.append(getattr(payload, field))
+        if field in payload.model_fields_set:
+            val = getattr(payload, field)
+            if val is not None or field == "free_delivery_threshold_egp":
+                assignments.append(f"{field} = %s")
+                params.append(val)
+                changed[field] = str(val) if isinstance(val, Decimal) else val
+
+    if "feature_flags" in payload.model_fields_set and payload.feature_flags is not None:
+        cur = conn.execute(
+            "SELECT feature_flags FROM public.store_settings WHERE store_id = %s FOR UPDATE",
+            (store_id,),
+        ).fetchone()
+        merged_flags = merge_feature_flags(
+            cur.get("feature_flags") if cur else None,
+            payload.feature_flags,
+        )
+        assignments.append("feature_flags = %s::jsonb")
+        params.append(json.dumps(merged_flags))
+        changed["feature_flags"] = payload.feature_flags
 
     if assignments:
         params.append(store_id)
@@ -1107,6 +1631,14 @@ def update_store_settings(
             action="store_settings.updated",
             entity_type="store_settings",
             entity_id=store_id,
+            after_json=changed,
+        )
+        log_transaction_event(
+            conn,
+            event_type="store_settings.updated",
+            user_id=actor_user_id,
+            store_id=store_id,
+            details={"fields": list(changed.keys())},
         )
     return get_store_settings(conn, store_id=store_id, actor_user_id=actor_user_id)
 

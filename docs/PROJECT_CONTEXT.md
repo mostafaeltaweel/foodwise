@@ -1,7 +1,7 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
 - **Last Updated:** `2027-01-01`
-- **Current Milestone:** **Phase 3E Production Hardening, Vercel `fra1` Backend, Code-Splitting & `0003g` DB Optimization** — Live backend on **Vercel Python 3.12 (`fra1`)** with prod docs hiding (`/docs`/`/openapi.json`/`/config-check` hidden when `APP_ENV=production`) + FastAPI security headers (`nosniff`, `DENY`, `no-referrer`, `no-store` on sensitive routes), Cloudflare **CSP** header + `React.lazy()` code-split `/admin`, `/picker`, Meal Planner & Storefront portals, and **`0003g`** merged RLS policies (`0` duplicate permissive warnings) + 19 covering FK indexes (`50/50` RLS tables).
+- **Current Milestone:** **Phase 3F Store Control Center (`0003j`)** — Full Product/Offer CRUD + Supabase Storage (`product-media`, `2 MB`, `jpeg/png/webp`), Store Promo Banners Carousel, Dedicated Settings & 10 Modular Feature Flags (incl. Simple Stock Mode when `enable_fefo_batches=false` & 1-tap quick-pick when `require_barcode_scan=false`), True `Gross Margin %` fix (`22.00%` on `Full Cream Milk`), `transactions_log` signup trigger + activity view, `app_error_logs` (backend + frontend, secret-redacted), and `customer_feedback` inbox (`53/53` RLS tables).
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
@@ -11,7 +11,7 @@
 - **GitHub:** `https://github.com/mostafaeltaweel/foodwise.git` (`main`).
 - **Supabase:** Project `foodwise-ai` (`pyqzmnjedcpetkrkbfql`, `eu-central-1`, PostgreSQL `17` + `pgvector`), URL `https://pyqzmnjedcpetkrkbfql.supabase.co`.
   - **IPv4 Transaction Pooler:** `aws-1-eu-central-1.pooler.supabase.com:6543` (**NOT** `aws-0`; requires `prepare_threshold=None` in `psycopg`, recommend `?sslmode=require`).
-  - **RLS Coverage:** **`50/50`** `public` tables have RLS enabled (`0` disabled).
+  - **RLS Coverage:** **`53/53`** `public` tables have RLS enabled (`0` disabled) · **Storage:** `product-media` bucket (`public: true`, `2 MB`, `jpeg/png/webp`, store-scoped `can_edit_prices` write policy).
   - **Auth Reminder:** Keep `Site URL = https://foodwise.mostafa-eltaweel000.workers.dev` and `Redirect URLs = https://foodwise.mostafa-eltaweel000.workers.dev/**` + `http://localhost:5173/**` in Supabase Auth URL Configuration.
 - **Backend Hosting (Live):** **`https://foodwise-ai-eta.vercel.app`** (Vercel Python 3.12 FastAPI on Fluid Compute, `Root Directory: backend`, `regions: ["fra1"]` Frankfurt co-located with Supabase `eu-central-1`, `/health` = `200 OK`, CORS exact-matched to `https://foodwise.mostafa-eltaweel000.workers.dev`; migrated off unreachable Render `*.onrender.com`).
 - **Frontend Hosting (Live):** **`https://foodwise.mostafa-eltaweel000.workers.dev`** (Cloudflare Workers Static Assets, `Root Directory: frontend`, `npm run build`, SPA asset handling + `public/_headers`). `frontend/src/lib/api.ts` accepts `VITE_API_URL` or `VITE_API_BASE_URL` and defaults to `https://foodwise-ai-eta.vercel.app` in production builds.
@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 14 Files / 16 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 15 Files / 17 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -37,6 +37,7 @@
 | `0003g_perf_indexes_and_rls_merge.sql` | Merges duplicate permissive `SELECT` policies for `foodwise_backend` on `public.stores` & `public.store_offers` (`0` duplicate warnings) and adds 19 covering FK indexes across commerce/ops tables. |
 | `0003h_fix_checkout_grants_and_view_hardening.sql` | Grants `foodwise_backend` `SELECT (name_ar, name_en)` on `public.stores` (required by `security_invoker` `v_public_stores` during checkout) and revokes unintended write grants on read-only views (`v_customer_order_items`, `v_public_store_offers`) from `authenticated`. |
 | `0003i_ops_catalog_rls_policies.sql` | Adds `FOR SELECT TO foodwise_ops USING (true)` RLS policies on the 7 public read-only catalog tables (`allergens`, `ingredients`, `ingredient_aliases`, `ingredient_allergens`, `products`, `product_allergens`, `product_ingredient_matches`) so `/picker` queue, `find_safe_substitutes`, `/admin` SKU margins, near-expiry, and waste logs return rows instead of silently filtering to 0. |
+| `0003j_admin_catalog_banners_flags_observability.sql` | Fixes `fn_authorized_sku_margin()` to true `Gross Margin %`; extends `store_settings` (`free_delivery_threshold_egp`, `min_order_egp`, `store_is_open`, `feature_flags`); updates `fn_public_sellable_qty` for Simple Stock Mode & expands `v_public_stores`; adds `foodwise_ops` catalog write policies; creates `product-media` Storage bucket (`2 MB`, `jpeg/png/webp`) + RBAC policies, `store_banners`, `transactions_log` signup trigger, `app_error_logs`, and `customer_feedback` (`53/53` RLS). |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.
@@ -66,6 +67,7 @@
 | `backend/app/services/meal_planner.py` | Single lean `langgraph.graph.StateGraph` (`extract_intent → select_schedule → compute_costs → generate_explanation`), exact `Decimal` pack-ceiling vs. consumption cost, valid-only pantry subtraction, near-expiry rescue priority, store offer matching (no `cost_price_egp`), zero DB hold during LLM/embedding calls, and deterministic fallback |
 | `backend/app/services/commerce.py` | Public stores (`v_public_stores`), Egyptian addresses, persistent carts, atomic `checkout_open_cart` (`foodwise_backend`, `Decimal` math, zero leaked cost), `list_household_orders` (includes substitution proposal details), idempotent `sync_order_to_inventory` (`rls_transaction` + `order_inventory_syncs`) |
 | `backend/app/services/barcode.py` | Catalog-first lookup + `barcode_lookup_variants` (UPC-A/EAN-13/GTIN-14 leading-zero equivalence) + Open Food Facts v3→v2 global fallback (`product_name_ar/en/fr` chain, always `is_estimated=True, is_verified=False, latest_price=None`) |
+| `backend/app/services/observability.py` | Secret-redacting `sanitize_log_text`, `transactions_log` writer/lister, best-effort `app_error_logs` capture/resolve/purge (30d), and `customer_feedback` submit/list/update. |
 | `backend/app/services/{allergens,copilot,expiry,households,inventory,rag,rate_limit,store_inventory,storefront,units,voice}.py` | Core deterministic domain & grounded RAG services |
 
 ---
@@ -76,7 +78,8 @@
 - **Modules:**
   - `src/App.tsx`: Native SPA path routing (`/` | `/picker` | `/admin`), Staff Portal Switcher bar & Account Store Ops jump card; Header Cart button + `EN/AR` + Account; 6 customer views (`Assistant`, `Recipes`, `Store`, `Shopping`, `Pantry`, `Barcode`) + `Account & Family` hub; `Shopping → Pantry` auto-sync; `Universal Barcode Scanner` (safe 1-key `html5-qrcode` config + lens switch + photo scan).
   - `src/PickerPortal.tsx` (`/picker`): Bilingual fulfillment queue (`pending`/`confirmed`/`picking`/`packed`), prepaid confirm, start picking, barcode camera/manual verification + split-batch FEFO allocate, 5-step `SAFE_VERIFIED` substitution modal, pack freeze, waste logger, and inventory reconciliation.
-  - `src/AdminPortal.tsx` (`/admin`): One-time Founding Store Admin bootstrap card + 5 permission-gated tabs (`P&L & Forecast + What-If + Settings`, `Margins & Catalog + Receive Batch`, `Near-Expiry -20%/-35% + Waste + Refund Ledger`, `Staff RBAC by Email + No-Escalation`, `Audit Log`).
+  - `src/AdminPortal.tsx` (`/admin`): One-time Founding Store Admin bootstrap card + **6 tabs** (`P&L & Forecast + Orders KPI`, `Products & Stock CRUD + Media Upload + Near-Expiry/Waste/Refunds`, `Promo Banners`, `Staff RBAC`, `Monitoring & Feedback` [Activity/Errors/Feedback/Audit], `Settings & 10 Feature Flags`).
+  - `src/components/{ErrorBoundary,FeedbackModal}.tsx` & `src/lib/mediaUpload.ts`: Global sanitized error reporting, customer feedback modal, and direct Supabase Storage `product-media` uploads.
   - `src/MealPlannerPanel.tsx`: Full AR/EN Lean `LangGraph` Meal & Pack-Cost Planner (`days`, `meals/day`, `budget`, presets, editable market prices, meal CRUD, saved plans).
   - `src/StorefrontPanel.tsx`: Top segmented switcher **`Products | My Orders`**, full-width responsive product grid, floating sticky Cart bar, slide-over **Cart & Checkout Drawer**, **`Approve / Reject Substitute`** alert cards in My Orders, and `"Order received — Add to Pantry"` idempotent sync button.
   - `src/FamilyHubPanel.tsx`: Full AR/EN household size stepper, member ages/birth years, newborns welcome, memorial archiving, per-member & deletable allergens.
@@ -87,7 +90,7 @@
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`330 passed`** (`0` failed).
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`336 passed`** (`0` failed).
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 

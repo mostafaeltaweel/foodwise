@@ -71,6 +71,7 @@ def reserve_checkout_inventory(
     *,
     actor_user_id: UUID,
     order_id: UUID,
+    enable_fefo_batches: bool = True,
 ) -> tuple[StoreInventoryReservation, ...]:
     """Create a provisional stock hold for every item in a pending order.
 
@@ -188,33 +189,38 @@ def reserve_checkout_inventory(
             raise StoreOfferUnavailableError(f"Store offer is unavailable: {store_offer_id}")
         offers[store_offer_id] = offer
 
-    # Lock eligible batches after all offers. This keeps both stock validation
-    # and the offer counter update stable until the surrounding transaction ends.
+    # Lock eligible batches after all offers when FEFO batch mode is enabled.
+    # When `enable_fefo_batches` is False (Simple Stock Mode), capacity is
+    # bounded strictly by `on_hand_qty - reserved_qty`.
     eligible_batch_qty: dict[UUID, int] = {}
-    for store_offer_id in sorted(required_by_offer, key=str):
-        batches = conn.execute(
-            """
-            SELECT id, on_hand_qty
-            FROM public.store_inventory_batches
-            WHERE store_id = %s
-              AND store_offer_id = %s
-              AND verification_status = 'verified'
-              AND expires_at IS NOT NULL
-              AND expires_at >= ((statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date)
-              AND on_hand_qty > 0
-            ORDER BY expires_at, received_at, id
-            FOR UPDATE
-            """,
-            (order["store_id"], store_offer_id),
-        ).fetchall()
-        eligible_batch_qty[store_offer_id] = sum(batch["on_hand_qty"] for batch in batches)
+    if enable_fefo_batches:
+        for store_offer_id in sorted(required_by_offer, key=str):
+            batches = conn.execute(
+                """
+                SELECT id, on_hand_qty
+                FROM public.store_inventory_batches
+                WHERE store_id = %s
+                  AND store_offer_id = %s
+                  AND verification_status = 'verified'
+                  AND expires_at IS NOT NULL
+                  AND expires_at >= ((statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date)
+                  AND on_hand_qty > 0
+                ORDER BY expires_at, received_at, id
+                FOR UPDATE
+                """,
+                (order["store_id"], store_offer_id),
+            ).fetchall()
+            eligible_batch_qty[store_offer_id] = sum(batch["on_hand_qty"] for batch in batches)
 
     for store_offer_id in sorted(required_by_offer, key=str):
         offer = offers[store_offer_id]
         already_reserved = offer["reserved_qty"]
         counter_capacity = offer["on_hand_qty"] - already_reserved
-        batch_capacity = eligible_batch_qty[store_offer_id] - already_reserved
-        sellable_capacity = max(0, min(counter_capacity, batch_capacity))
+        if enable_fefo_batches:
+            batch_capacity = eligible_batch_qty[store_offer_id] - already_reserved
+            sellable_capacity = max(0, min(counter_capacity, batch_capacity))
+        else:
+            sellable_capacity = max(0, counter_capacity)
         required_qty = required_by_offer[store_offer_id]
         if required_qty > sellable_capacity:
             raise InsufficientSellableInventoryError(

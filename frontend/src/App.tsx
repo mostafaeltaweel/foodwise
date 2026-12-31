@@ -4,6 +4,7 @@ import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 import {
   api,
   ApiError,
+  DEFAULT_STORE_FEATURE_FLAGS,
   type AllergenCode,
   type BarcodeResult,
   type CanonicalUnit,
@@ -27,6 +28,8 @@ import {
   type UserProfile,
 } from "./lib/api";
 import { FamilyHubPanel } from "./FamilyHubPanel";
+import { FeedbackModal } from "./components/FeedbackModal";
+import { installGlobalErrorReporting } from "./components/ErrorBoundary";
 import type { StorefrontView } from "./StorefrontPanel";
 
 const AdminPortal = lazy(() => import("./AdminPortal").then((m) => ({ default: m.AdminPortal })));
@@ -4095,6 +4098,13 @@ export default function App() {
   const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
   const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const storeFlags = { ...DEFAULT_STORE_FEATURE_FLAGS, ...(stores[0]?.feature_flags || {}) };
+  const storeFlagsRef = useRef(storeFlags);
+  storeFlagsRef.current = storeFlags;
+  useEffect(() => {
+    installGlobalErrorReporting(() => storeFlagsRef.current.enable_client_error_logging);
+  }, []);
   const [storeCartCount, setStoreCartCount] = useState(0);
   const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
   const [autoSyncShoppingToPantry, setAutoSyncShoppingToPantry] = useState<boolean>(() => {
@@ -4780,8 +4790,12 @@ export default function App() {
   }
 
   const navItems: { key: Tab; icon: React.ReactNode; label: string; badge?: number }[] = [
-    { key: "copilot", icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: t.navCopilot },
-    { key: "plan", icon: <ChefHatIcon className="h-4.5 w-4.5" />, label: t.navPlan },
+    ...(storeFlags.enable_ai_copilot
+      ? [{ key: "copilot" as Tab, icon: <SparklessChatIcon className="h-4.5 w-4.5" />, label: t.navCopilot }]
+      : []),
+    ...(storeFlags.enable_meal_planner
+      ? [{ key: "plan" as Tab, icon: <ChefHatIcon className="h-4.5 w-4.5" />, label: t.navPlan }]
+      : []),
     { key: "search", icon: <BookOpenIcon className="h-4.5 w-4.5" />, label: t.navRecipes },
     { key: "store", icon: <StoreIcon className="h-4.5 w-4.5" />, label: t.navStore, badge: storeCartCount },
     { key: "shopping", icon: <ShoppingBagIcon className="h-4.5 w-4.5" />, label: t.navShopping, badge: pendingShoppingCount },
@@ -5306,9 +5320,28 @@ export default function App() {
         )}
       </main>
 
-      <footer className="pt-4 pb-2 text-center text-xs font-medium text-muted sm:text-sm">
-        {t.footer}
+      <footer className="flex flex-col items-center gap-2 pt-4 pb-2 text-center text-xs font-medium text-muted sm:text-sm">
+        {storeFlags.enable_customer_feedback && (
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-brand/30 bg-white px-4 text-xs font-extrabold text-brand shadow-xs hover:bg-brand-soft"
+          >
+            <span>💬</span>
+            <span>{lang === "en" ? "Send Feedback / Report Issue" : "رأيك / بلّغ عن مشكلة"}</span>
+          </button>
+        )}
+        <span>{t.footer}</span>
       </footer>
+
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        lang={lang}
+        token={token}
+        storeId={stores[0]?.id ?? null}
+        householdId={householdId}
+      />
     </div>
   );
 }

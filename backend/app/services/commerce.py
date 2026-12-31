@@ -28,7 +28,9 @@ from app.schemas import (
     OrderInventorySyncOut,
     OrderOut,
     PublicStoreOut,
+    StoreFeatureFlags,
 )
+from app.services.observability import log_transaction_event
 from app.services.store_inventory import reserve_checkout_inventory
 from app.services.units import (
     UnverifiedUnitConversionError,
@@ -70,31 +72,82 @@ def _compute_sell_price(price_egp: Decimal, markdown_pct: Decimal) -> Decimal:
     )
 
 
-def _get_store_delivery_fee(conn: Any, store_id: UUID) -> Decimal:
+def _get_store_public_config(conn: Any, store_id: UUID) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT delivery_fee_egp AS customer_delivery_fee_egp
+        SELECT
+            delivery_fee_egp,
+            free_delivery_threshold_egp,
+            min_order_egp,
+            store_is_open,
+            feature_flags
         FROM public.v_public_stores
         WHERE id = %s
         LIMIT 1
         """,
         (store_id,),
     ).fetchone()
-    if row is None or row.get("customer_delivery_fee_egp") is None:
+    if row is None:
+        return {
+            "delivery_fee_egp": Decimal("0.00"),
+            "free_delivery_threshold_egp": None,
+            "min_order_egp": Decimal("0.00"),
+            "store_is_open": True,
+            "feature_flags": StoreFeatureFlags(),
+        }
+    fee_val = (
+        row.get("delivery_fee_egp")
+        if row.get("delivery_fee_egp") is not None
+        else row.get("customer_delivery_fee_egp")
+    )
+    return {
+        "delivery_fee_egp": Decimal(str(fee_val if fee_val is not None else "0.00")).quantize(_QUANT),
+        "free_delivery_threshold_egp": (
+            Decimal(str(row["free_delivery_threshold_egp"])).quantize(_QUANT)
+            if row.get("free_delivery_threshold_egp") is not None
+            else None
+        ),
+        "min_order_egp": Decimal(str(row.get("min_order_egp") or "0.00")).quantize(_QUANT),
+        "store_is_open": bool(row.get("store_is_open", True)),
+        "feature_flags": StoreFeatureFlags.model_validate(row.get("feature_flags") or {}),
+    }
+
+
+def _effective_delivery_fee(
+    subtotal: Decimal,
+    delivery_fee_egp: Decimal,
+    free_delivery_threshold_egp: Decimal | None,
+) -> Decimal:
+    if free_delivery_threshold_egp is not None and subtotal >= free_delivery_threshold_egp:
         return Decimal("0.00")
-    return Decimal(str(row["customer_delivery_fee_egp"])).quantize(_QUANT)
+    return delivery_fee_egp.quantize(_QUANT)
+
+
+def _get_store_delivery_fee(conn: Any, store_id: UUID) -> Decimal:
+    return _get_store_public_config(conn, store_id)["delivery_fee_egp"]
 
 
 def list_public_stores_with_settings(conn: Any) -> list[PublicStoreOut]:
-    """Return active stores with their customer delivery fee (safe for anon & auth)."""
+    """Return active stores with safe public storefront settings & feature flags."""
     rows = conn.execute(
         """
-        SELECT id, name_ar, name_en, delivery_fee_egp
+        SELECT
+            id, name_ar, name_en, delivery_fee_egp,
+            free_delivery_threshold_egp, min_order_egp,
+            store_is_open, feature_flags
         FROM public.v_public_stores
         ORDER BY name_ar ASC, id ASC
         """
     ).fetchall()
-    return [PublicStoreOut.model_validate(row) for row in rows]
+    return [
+        PublicStoreOut.model_validate(
+            {
+                **dict(row),
+                "feature_flags": row.get("feature_flags") or {},
+            }
+        )
+        for row in rows
+    ]
 
 
 def list_addresses(conn: Any, household_id: UUID) -> list[CustomerAddressOut]:
@@ -243,14 +296,24 @@ def get_open_cart(
             )
         )
 
-    total = (subtotal + delivery_fee).quantize(_QUANT) if items else Decimal("0.00")
+    store_cfg = _get_store_public_config(conn, store_id)
+    effective_fee = (
+        _effective_delivery_fee(
+            subtotal,
+            store_cfg["delivery_fee_egp"],
+            store_cfg["free_delivery_threshold_egp"],
+        )
+        if items
+        else Decimal("0.00")
+    )
+    total = (subtotal + effective_fee).quantize(_QUANT) if items else Decimal("0.00")
     return CartOut(
         cart_id=cart_row["id"],
         store_id=store_id,
         household_id=household_id,
         items=items,
         subtotal_egp=subtotal.quantize(_QUANT),
-        delivery_fee_egp=delivery_fee,
+        delivery_fee_egp=effective_fee,
         estimated_total_egp=total,
     )
 
@@ -415,7 +478,14 @@ def checkout_open_cart(
     if address is None:
         raise AddressNotFoundError(f"Address not found: {payload.address_id}")
 
-    delivery_fee = _get_store_delivery_fee(conn, store_id)
+    store_cfg = _get_store_public_config(conn, store_id)
+    if not store_cfg["store_is_open"]:
+        raise CommerceError("المتجر مغلق مؤقتًا لاستقبال الطلبات. يرجى المحاولة لاحقًا.")
+    flags: StoreFeatureFlags = store_cfg["feature_flags"]
+    if payload.payment_method == "cod" and not flags.enable_cod:
+        raise CommerceError("الدفع عند الاستلام غير متاح حاليًا لهذا المتجر.")
+    if payload.payment_method in ("instapay", "wallet", "mobile_wallet") and not flags.enable_instapay:
+        raise CommerceError("الدفع عبر InstaPay / المحفظة غير متاح حاليًا لهذا المتجر.")
 
     gross_sales = Decimal("0.00")
     total_item_discount = Decimal("0.00")
@@ -443,7 +513,17 @@ def checkout_open_cart(
             }
         )
 
-    payable_total = (gross_sales - total_item_discount + delivery_fee).quantize(
+    net_subtotal = (gross_sales - total_item_discount).quantize(_QUANT, rounding=ROUND_HALF_UP)
+    if store_cfg["min_order_egp"] > Decimal("0.00") and net_subtotal < store_cfg["min_order_egp"]:
+        raise CommerceError(
+            f"الحد الأدنى للطلب هو {store_cfg['min_order_egp']} ج.م (سلتك الحالية: {net_subtotal} ج.م)."
+        )
+    delivery_fee = _effective_delivery_fee(
+        net_subtotal,
+        store_cfg["delivery_fee_egp"],
+        store_cfg["free_delivery_threshold_egp"],
+    )
+    payable_total = (net_subtotal + delivery_fee).quantize(
         _QUANT, rounding=ROUND_HALF_UP
     )
     cairo_date = datetime.now(_CAIRO_TZ).strftime("%Y%m%d")
@@ -532,6 +612,7 @@ def checkout_open_cart(
         conn,
         actor_user_id=actor_user_id,
         order_id=order_id,
+        enable_fefo_batches=flags.enable_fefo_batches,
     )
 
     final_status = order_row["status"]
@@ -554,6 +635,20 @@ def checkout_open_cart(
         WHERE id = %s
         """,
         (cart_id,),
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.created",
+        user_id=actor_user_id,
+        household_id=household_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={
+            "order_number": order_number,
+            "payment_method": payload.payment_method,
+            "payable_total_egp": str(payable_total),
+            "items_count": len(prepared_items),
+        },
     )
 
     return OrderOut(

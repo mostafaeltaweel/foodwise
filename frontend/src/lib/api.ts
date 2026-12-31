@@ -310,11 +310,41 @@ export interface HouseholdMemberProfileUpdateInput {
 export type PaymentMethod = "cod" | "instapay" | "wallet";
 export type OrderStatus = "pending" | "confirmed" | "picking" | "packed" | "cancelled";
 
+export interface StoreFeatureFlags {
+  enable_fefo_batches: boolean;
+  require_barcode_scan: boolean;
+  enable_substitutions: boolean;
+  enable_cod: boolean;
+  enable_instapay: boolean;
+  enable_promo_banners: boolean;
+  enable_meal_planner: boolean;
+  enable_ai_copilot: boolean;
+  enable_customer_feedback: boolean;
+  enable_client_error_logging: boolean;
+}
+
+export const DEFAULT_STORE_FEATURE_FLAGS: StoreFeatureFlags = {
+  enable_fefo_batches: true,
+  require_barcode_scan: true,
+  enable_substitutions: true,
+  enable_cod: true,
+  enable_instapay: true,
+  enable_promo_banners: true,
+  enable_meal_planner: true,
+  enable_ai_copilot: true,
+  enable_customer_feedback: true,
+  enable_client_error_logging: true,
+};
+
 export interface PublicStore {
   id: string;
   name_ar: string;
   name_en: string | null;
   delivery_fee_egp: string;
+  free_delivery_threshold_egp?: string | null;
+  min_order_egp?: string;
+  store_is_open?: boolean;
+  feature_flags?: StoreFeatureFlags;
 }
 
 export interface CustomerAddress {
@@ -914,7 +944,15 @@ export interface SkuMarginHealth {
   product_id: string;
   name_ar: string;
   name_en: string | null;
+  brand?: string | null;
+  category?: string | null;
   barcode: string | null;
+  pack_size_value?: string | null;
+  pack_size_unit?: CanonicalUnit | null;
+  is_perishable?: boolean;
+  image_url?: string | null;
+  primary_ingredient_id?: string | null;
+  primary_ingredient_name_ar?: string | null;
   price_egp: string;
   cost_price_egp: string;
   markdown_pct: string;
@@ -926,6 +964,144 @@ export interface SkuMarginHealth {
   margin_status: MarginStatus;
   is_active: boolean;
   last_updated: string;
+}
+
+export interface StoreProductCreateInput {
+  name_ar: string;
+  name_en?: string | null;
+  brand?: string | null;
+  category?: string | null;
+  barcode?: string | null;
+  pack_size_value: string;
+  pack_size_unit: CanonicalUnit;
+  is_perishable: boolean;
+  image_url?: string | null;
+  primary_ingredient_id?: string | null;
+  price_egp: string;
+  cost_price_egp: string;
+  markdown_pct?: string;
+  min_margin_pct?: string | null;
+  initial_qty: number;
+  initial_expires_at?: string | null;
+  initial_lot_code?: string | null;
+  is_active: boolean;
+}
+
+export interface StoreOfferCatalogUpdateInput {
+  name_ar?: string;
+  name_en?: string | null;
+  brand?: string | null;
+  category?: string | null;
+  barcode?: string | null;
+  pack_size_value?: string;
+  pack_size_unit?: CanonicalUnit;
+  is_perishable?: boolean;
+  image_url?: string | null;
+  primary_ingredient_id?: string | null;
+  price_egp?: string;
+  cost_price_egp?: string;
+  markdown_pct?: string;
+  min_margin_pct?: string | null;
+  on_hand_qty?: number;
+  is_active?: boolean;
+}
+
+export type BannerTheme = "brand" | "emerald" | "navy" | "sunset";
+export type BannerCtaTarget = "store" | "recipes" | "meal_plan" | "category";
+
+export interface StoreBanner {
+  id: string;
+  store_id: string;
+  title_ar: string;
+  title_en: string | null;
+  subtitle_ar: string | null;
+  subtitle_en: string | null;
+  badge_text_ar: string | null;
+  badge_text_en: string | null;
+  image_url: string | null;
+  gradient_theme: BannerTheme;
+  cta_target: BannerCtaTarget;
+  cta_value: string | null;
+  sort_order: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoreBannerInput {
+  title_ar: string;
+  title_en?: string | null;
+  subtitle_ar?: string | null;
+  subtitle_en?: string | null;
+  badge_text_ar?: string | null;
+  badge_text_en?: string | null;
+  image_url?: string | null;
+  gradient_theme: BannerTheme;
+  cta_target: BannerCtaTarget;
+  cta_value?: string | null;
+  sort_order: number;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  is_active: boolean;
+}
+
+export interface TransactionLogEntry {
+  id: string;
+  user_id: string | null;
+  user_name: string | null;
+  household_id: string | null;
+  store_id: string | null;
+  order_id: string | null;
+  event_type: string;
+  details_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AppErrorLogEntry {
+  id: string;
+  source: "backend" | "frontend";
+  severity: "warning" | "error" | "critical";
+  store_id: string | null;
+  user_id: string | null;
+  endpoint_or_path: string;
+  http_status: number | null;
+  error_code: string | null;
+  message: string;
+  stack_excerpt: string | null;
+  user_agent: string | null;
+  request_id: string | null;
+  is_resolved: boolean;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}
+
+export type FeedbackCategory =
+  | "bug"
+  | "feature_request"
+  | "missing_product"
+  | "order_issue"
+  | "general";
+export type FeedbackStatus = "new" | "in_review" | "resolved" | "dismissed";
+
+export interface CustomerFeedbackEntry {
+  id: string;
+  store_id: string | null;
+  user_id: string | null;
+  user_name: string | null;
+  household_id: string | null;
+  category: FeedbackCategory;
+  rating: number | null;
+  message: string;
+  page_path: string | null;
+  contact_info: string | null;
+  status: FeedbackStatus;
+  admin_note: string | null;
+  handled_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface NearExpiryBatch {
@@ -966,10 +1142,14 @@ export interface StoreSettings {
   store_id: string;
   min_margin_pct: string;
   customer_delivery_fee_egp: string;
+  free_delivery_threshold_egp: string | null;
+  min_order_egp: string;
+  store_is_open: boolean;
   monthly_fixed_overhead_egp: string;
   sla_pick_minutes: number;
   reservation_ttl_minutes: number;
   near_expiry_days: number;
+  feature_flags: StoreFeatureFlags;
   updated_at: string;
 }
 
@@ -1625,10 +1805,14 @@ export const api = {
     payload: Partial<{
       min_margin_pct: string;
       customer_delivery_fee_egp: string;
+      free_delivery_threshold_egp: string | null;
+      min_order_egp: string;
+      store_is_open: boolean;
       monthly_fixed_overhead_egp: string;
       sla_pick_minutes: number;
       reservation_ttl_minutes: number;
       near_expiry_days: number;
+      feature_flags: Partial<StoreFeatureFlags>;
     }>,
     token: string,
   ) =>
@@ -1641,6 +1825,143 @@ export const api = {
     request<AuditLogEntry[]>(
       `/api/v1/stores/${encodeURIComponent(storeId)}/admin/audit-logs?limit=${limit}`,
       {},
+      token,
+    ),
+  publicBanners: (storeId: string) =>
+    request<StoreBanner[]>(`/api/v1/stores/${encodeURIComponent(storeId)}/banners`),
+  adminBanners: (storeId: string, token: string) =>
+    request<StoreBanner[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/banners`,
+      {},
+      token,
+    ),
+  createAdminBanner: (storeId: string, payload: StoreBannerInput, token: string) =>
+    request<StoreBanner>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/banners`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminBanner: (
+    storeId: string,
+    bannerId: string,
+    payload: Partial<StoreBannerInput>,
+    token: string,
+  ) =>
+    request<StoreBanner>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/banners/${encodeURIComponent(bannerId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteAdminBanner: (storeId: string, bannerId: string, token: string) =>
+    request<{ deleted: boolean; banner_id: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/banners/${encodeURIComponent(bannerId)}`,
+      { method: "DELETE" },
+      token,
+    ),
+  createAdminProduct: (storeId: string, payload: StoreProductCreateInput, token: string) =>
+    request<{ product_id: string; store_offer_id: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/products`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  updateAdminOfferCatalog: (
+    storeId: string,
+    offerId: string,
+    payload: StoreOfferCatalogUpdateInput,
+    token: string,
+  ) =>
+    request<{ store_offer_id: string; updated: boolean }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/offers/${encodeURIComponent(offerId)}/catalog`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token,
+    ),
+  reportClientError: (
+    payload: {
+      store_id?: string | null;
+      endpoint_or_path: string;
+      message: string;
+      severity?: "warning" | "error" | "critical";
+      http_status?: number | null;
+      error_code?: string | null;
+      stack_excerpt?: string | null;
+    },
+    token?: string | null,
+  ) =>
+    request<{ accepted: boolean }>(
+      "/api/v1/telemetry/client-error",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  submitFeedback: (
+    payload: {
+      store_id?: string | null;
+      household_id?: string | null;
+      category: FeedbackCategory;
+      rating?: number | null;
+      message: string;
+      page_path?: string | null;
+      contact_info?: string | null;
+    },
+    token?: string | null,
+  ) =>
+    request<CustomerFeedbackEntry>(
+      "/api/v1/feedback",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  adminTransactions: (storeId: string, token: string, eventType?: string, limit = 100) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (eventType?.trim()) qs.set("event_type", eventType.trim());
+    return request<TransactionLogEntry[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/transactions?${qs.toString()}`,
+      {},
+      token,
+    );
+  },
+  adminErrorLogs: (
+    storeId: string,
+    token: string,
+    opts?: { source?: "backend" | "frontend"; unresolvedOnly?: boolean; limit?: number },
+  ) => {
+    const qs = new URLSearchParams({ limit: String(opts?.limit ?? 100) });
+    if (opts?.source) qs.set("source", opts.source);
+    if (opts?.unresolvedOnly) qs.set("unresolved_only", "true");
+    return request<AppErrorLogEntry[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/error-logs?${qs.toString()}`,
+      {},
+      token,
+    );
+  },
+  resolveAdminErrorLog: (storeId: string, errorId: string, token: string, isResolved = true) =>
+    request<AppErrorLogEntry>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/error-logs/${encodeURIComponent(errorId)}/resolve?is_resolved=${String(isResolved)}`,
+      { method: "PATCH" },
+      token,
+    ),
+  purgeAdminErrorLogs: (storeId: string, token: string, olderThanDays = 30) =>
+    request<{ deleted: number }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/error-logs/purge?older_than_days=${olderThanDays}`,
+      { method: "POST" },
+      token,
+    ),
+  adminFeedback: (storeId: string, token: string, status?: FeedbackStatus | "", limit = 100) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (status) qs.set("status", status);
+    return request<CustomerFeedbackEntry[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/feedback?${qs.toString()}`,
+      {},
+      token,
+    );
+  },
+  updateAdminFeedback: (
+    storeId: string,
+    feedbackId: string,
+    payload: { status?: FeedbackStatus; admin_note?: string | null },
+    token: string,
+  ) =>
+    request<CustomerFeedbackEntry>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/admin/feedback/${encodeURIComponent(feedbackId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
       token,
     ),
 };

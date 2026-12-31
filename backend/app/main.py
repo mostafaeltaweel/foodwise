@@ -23,17 +23,22 @@ from app.auth import AuthenticatedUser, get_current_user
 from app.config import Settings, get_settings
 from app.schemas import (
     AdminProfitDashboardOut,
+    AppErrorLogOut,
     AuditLogOut,
     BarcodeLookupResponse,
     CartItemUpsert,
     CartOut,
     CheckoutCreate,
+    ClientErrorCreate,
     ConsumptionDeductionCreate,
     ConsumptionLogOut,
     CopilotAskRequest,
     CopilotAskResponse,
     CustomerAddressCreate,
     CustomerAddressOut,
+    CustomerFeedbackAdminUpdate,
+    CustomerFeedbackCreate,
+    CustomerFeedbackOut,
     DietaryConstraintCreate,
     DietaryConstraintOut,
     HealthResponse,
@@ -79,15 +84,21 @@ from app.schemas import (
     StaffMemberCreate,
     StaffMembershipOut,
     StaffMemberUpdate,
+    StoreBannerCreate,
+    StoreBannerOut,
+    StoreBannerUpdate,
     StoreBatchReceiveCreate,
     StoreBootstrapStatusOut,
     StoreInventoryReservationOut,
     StoreOfferAdminUpdate,
+    StoreOfferCatalogUpdate,
+    StoreProductCreate,
     StoreSettingsOut,
     StoreSettingsUpdate,
     StorefrontOfferOut,
     SubstitutionDecisionRequest,
     SubstitutionProposeRequest,
+    TransactionLogOut,
     VoiceTranscribeRequest,
     VoiceTranscribeResponse,
     WasteLogCreate,
@@ -213,10 +224,15 @@ from app.services.admin_bi import (
     add_store_staff,
     bootstrap_founding_store_admin,
     compute_what_if_projection,
+    create_store_banner,
+    create_store_product_and_offer,
+    delete_store_banner,
     get_admin_profit_dashboard,
     get_store_bootstrap_status,
     get_store_settings,
+    list_admin_store_banners,
     list_near_expiry_action_center,
+    list_public_store_banners,
     list_refund_adjustments,
     list_sku_margin_health,
     list_store_audit_logs,
@@ -224,10 +240,25 @@ from app.services.admin_bi import (
     list_store_waste_logs,
     record_refund_adjustment,
     receive_store_batch,
+    update_store_banner,
+    update_store_offer_catalog,
     update_store_offer_pricing,
     update_store_settings,
     update_store_staff,
 )
+from app.services.observability import (
+    list_app_error_logs,
+    list_customer_feedback,
+    list_transactions_log,
+    purge_old_error_logs,
+    record_app_error,
+    resolve_app_error_log,
+    submit_customer_feedback,
+    update_customer_feedback,
+)
+
+telemetry_limiter = SlidingWindowRateLimiter(max_requests=20)
+feedback_limiter = SlidingWindowRateLimiter(max_requests=10)
 
 recipe_search_limiter = SlidingWindowRateLimiter(max_requests=30)
 storefront_limiter = SlidingWindowRateLimiter(max_requests=120)
@@ -398,10 +429,40 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(psycopg.OperationalError)
     @app.exception_handler(PoolTimeout)
-    def handle_db_unavailable(_: Request, __: Exception) -> JSONResponse:
+    def handle_db_unavailable(req: Request, exc: Exception) -> JSONResponse:
+        if "/telemetry/client-error" not in req.url.path:
+            record_app_error(
+                source="backend",
+                severity="critical",
+                endpoint_or_path=f"{req.method} {req.url.path}",
+                http_status=503,
+                error_code=type(exc).__name__,
+                message=str(exc) or "Database temporarily unavailable",
+                user_agent=req.headers.get("user-agent"),
+            )
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"detail": "Database temporarily unavailable"},
+        )
+
+    @app.exception_handler(Exception)
+    def handle_unhandled_error(req: Request, exc: Exception) -> JSONResponse:
+        import traceback
+
+        if "/telemetry/client-error" not in req.url.path:
+            record_app_error(
+                source="backend",
+                severity="critical",
+                endpoint_or_path=f"{req.method} {req.url.path}",
+                http_status=500,
+                error_code=type(exc).__name__,
+                message=str(exc) or "Internal server error",
+                stack_excerpt="".join(traceback.format_tb(exc.__traceback__)[-4:]),
+                user_agent=req.headers.get("user-agent"),
+            )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error"},
         )
 
 
@@ -2076,6 +2137,331 @@ def create_app(
                 actor_user_id=user.id,
                 limit=limit,
             )
+
+    # ------------------------------------------------------------------
+    # Catalog CRUD, Promo Banners, Feature Flags & Observability (0003j)
+    # ------------------------------------------------------------------
+    @app.get(
+        "/api/v1/stores/{store_id}/banners",
+        response_model=list[StoreBannerOut],
+        tags=["storefront"],
+    )
+    def get_public_banners(
+        store_id: UUID,
+        request: Request,
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StoreBannerOut]:
+        enforce_ip_rate_limit(storefront_limiter, request, "public_banners")
+        with db.db_transaction(pool=pool) as conn:
+            return list_public_store_banners(conn, store_id=store_id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/products",
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_product(
+        store_id: UUID,
+        payload: StoreProductCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return create_store_product_and_offer(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/offers/{offer_id}/catalog",
+        tags=["admin_bi"],
+    )
+    def patch_admin_offer_catalog(
+        store_id: UUID,
+        offer_id: UUID,
+        payload: StoreOfferCatalogUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_store_offer_catalog(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                offer_id=offer_id,
+                payload=payload,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/banners",
+        response_model=list[StoreBannerOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_banners(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> list[StoreBannerOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return list_admin_store_banners(conn, store_id=store_id, actor_user_id=user.id)
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/banners",
+        response_model=StoreBannerOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["admin_bi"],
+    )
+    def post_admin_banner(
+        store_id: UUID,
+        payload: StoreBannerCreate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreBannerOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return create_store_banner(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/banners/{banner_id}",
+        response_model=StoreBannerOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_banner(
+        store_id: UUID,
+        banner_id: UUID,
+        payload: StoreBannerUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> StoreBannerOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return update_store_banner(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                banner_id=banner_id,
+                payload=payload,
+            )
+
+    @app.delete(
+        "/api/v1/stores/{store_id}/admin/banners/{banner_id}",
+        tags=["admin_bi"],
+    )
+    def delete_admin_banner(
+        store_id: UUID,
+        banner_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> dict[str, Any]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            return delete_store_banner(
+                conn,
+                store_id=store_id,
+                actor_user_id=user.id,
+                banner_id=banner_id,
+            )
+
+    @app.post(
+        "/api/v1/telemetry/client-error",
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["observability"],
+    )
+    def post_client_error(
+        payload: ClientErrorCreate,
+        request: Request,
+        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+    ) -> dict[str, bool]:
+        enforce_ip_rate_limit(telemetry_limiter, request, "client_error")
+        record_app_error(
+            source="frontend",
+            severity=payload.severity,
+            store_id=payload.store_id,
+            user_id=user.id if user else None,
+            endpoint_or_path=payload.endpoint_or_path,
+            http_status=payload.http_status,
+            error_code=payload.error_code,
+            message=payload.message,
+            stack_excerpt=payload.stack_excerpt,
+            user_agent=request.headers.get("user-agent"),
+        )
+        return {"accepted": True}
+
+    @app.post(
+        "/api/v1/feedback",
+        response_model=CustomerFeedbackOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["observability"],
+    )
+    def post_customer_feedback(
+        payload: CustomerFeedbackCreate,
+        request: Request,
+        pool: Annotated[Any, Depends(get_db_pool)],
+        user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
+    ) -> CustomerFeedbackOut:
+        enforce_ip_rate_limit(feedback_limiter, request, "customer_feedback")
+        with db.backend_write_transaction(
+            user_id=user.id if user else UUID(int=0),
+            pool=pool,
+        ) if user else db.db_transaction(pool=pool) as conn:
+            return submit_customer_feedback(
+                conn,
+                payload=payload,
+                user_id=user.id if user else None,
+                household_id=payload.household_id if user else None,
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/transactions",
+        response_model=list[TransactionLogOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_transactions(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        event_type: Annotated[str | None, Query(max_length=80)] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[TransactionLogOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            return list_transactions_log(
+                conn, store_id=store_id, event_type=event_type, limit=limit
+            )
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/error-logs",
+        response_model=list[AppErrorLogOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_error_logs(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        source: Annotated[str | None, Query(max_length=20)] = None,
+        unresolved_only: bool = False,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[AppErrorLogOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            return list_app_error_logs(
+                conn,
+                store_id=store_id,
+                source=source,
+                unresolved_only=unresolved_only,
+                limit=limit,
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/error-logs/{error_id}/resolve",
+        response_model=AppErrorLogOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_resolve_error(
+        store_id: UUID,
+        error_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        is_resolved: bool = True,
+    ) -> AppErrorLogOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            updated = resolve_app_error_log(
+                conn,
+                store_id=store_id,
+                error_id=error_id,
+                actor_user_id=user.id,
+                is_resolved=is_resolved,
+            )
+            if updated is None:
+                raise StoreOpsNotFoundError("Error log not found")
+            return updated
+
+    @app.post(
+        "/api/v1/stores/{store_id}/admin/error-logs/purge",
+        tags=["admin_bi"],
+    )
+    def post_admin_purge_errors(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        older_than_days: Annotated[int, Query(ge=1, le=365)] = 30,
+    ) -> dict[str, int]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            deleted = purge_old_error_logs(conn, store_id=store_id, older_than_days=older_than_days)
+            return {"deleted": deleted}
+
+    @app.get(
+        "/api/v1/stores/{store_id}/admin/feedback",
+        response_model=list[CustomerFeedbackOut],
+        tags=["admin_bi"],
+    )
+    def get_admin_feedback(
+        store_id: UUID,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+        status_filter: Annotated[str | None, Query(alias="status", max_length=20)] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[CustomerFeedbackOut]:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            return list_customer_feedback(
+                conn, store_id=store_id, status=status_filter, limit=limit
+            )
+
+    @app.patch(
+        "/api/v1/stores/{store_id}/admin/feedback/{feedback_id}",
+        response_model=CustomerFeedbackOut,
+        tags=["admin_bi"],
+    )
+    def patch_admin_feedback(
+        store_id: UUID,
+        feedback_id: UUID,
+        payload: CustomerFeedbackAdminUpdate,
+        user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+        pool: Annotated[Any, Depends(get_db_pool)],
+    ) -> CustomerFeedbackOut:
+        with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
+            from app.services.store_ops import _get_actor_permissions
+
+            _, perms = _get_actor_permissions(conn, store_id, user.id)
+            if not perms.can_manage_staff:
+                raise StoreOpsForbiddenError("Missing can_manage_staff permission")
+            updated = update_customer_feedback(
+                conn,
+                store_id=store_id,
+                feedback_id=feedback_id,
+                actor_user_id=user.id,
+                payload=payload,
+            )
+            if updated is None:
+                raise StoreOpsNotFoundError("Feedback entry not found")
+            return updated
 
     return app
 

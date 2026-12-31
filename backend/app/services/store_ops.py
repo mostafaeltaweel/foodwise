@@ -40,6 +40,7 @@ from app.services.allergens import (
 )
 from app.services.barcode import barcode_lookup_variants
 from app.services.expiry import derive_expiry_status
+from app.services.observability import log_transaction_event
 
 _MONEY_QUANT = Decimal("0.01")
 _CAIRO_TZ = ZoneInfo("Africa/Cairo")
@@ -552,12 +553,23 @@ def verify_and_allocate_item_fefo(
         raise StoreOpsError("Cannot pick a replaced item; pick its approved substitute row")
 
     expected_barcode = (item.get("barcode") or "").strip()
-    scanned_variants = set(barcode_lookup_variants(scanned_barcode.strip()))
-    expected_variants = set(barcode_lookup_variants(expected_barcode)) if expected_barcode else set()
-    if expected_barcode and scanned_variants.isdisjoint(expected_variants):
-        raise StoreOpsError(
-            f"الباركود غير مطابق للمنتج «{item['name_ar']}». المتوقع: {expected_barcode}"
-        )
+    scanned_clean = scanned_barcode.strip()
+    cfg_row = conn.execute(
+        "SELECT feature_flags FROM public.v_public_stores WHERE id = %s LIMIT 1",
+        (store_id,),
+    ).fetchone()
+    raw_flags = (cfg_row.get("feature_flags") if cfg_row else None) or {}
+    require_barcode = bool(raw_flags.get("require_barcode_scan", True))
+    enable_fefo = bool(raw_flags.get("enable_fefo_batches", True))
+
+    if scanned_clean or require_barcode:
+        if expected_barcode:
+            scanned_variants = set(barcode_lookup_variants(scanned_clean))
+            expected_variants = set(barcode_lookup_variants(expected_barcode))
+            if not scanned_clean or scanned_variants.isdisjoint(expected_variants):
+                raise StoreOpsError(
+                    f"الباركود غير مطابق للمنتج «{item['name_ar']}». المتوقع: {expected_barcode}"
+                )
 
     target_qty = qty_to_pick if qty_to_pick is not None else int(item["qty"])
     already_picked = int(item["picked_qty"])
@@ -588,7 +600,25 @@ def verify_and_allocate_item_fefo(
         (store_id, item["store_offer_id"]),
     ).fetchall()
 
-    allocations, weighted_cost = plan_split_batch_fefo(batches, remaining_to_allocate)
+    allocations: list[tuple[UUID, int, Decimal]] = []
+    if not enable_fefo and not batches:
+        offer_cost_row = conn.execute(
+            "SELECT cost_price_egp FROM public.store_offers WHERE id = %s AND store_id = %s",
+            (item["store_offer_id"], store_id),
+        ).fetchone()
+        weighted_cost = Decimal(str(offer_cost_row["cost_price_egp"])).quantize(_MONEY_QUANT)
+    elif not enable_fefo:
+        try:
+            allocations, weighted_cost = plan_split_batch_fefo(batches, remaining_to_allocate)
+        except StoreOpsError:
+            offer_cost_row = conn.execute(
+                "SELECT cost_price_egp FROM public.store_offers WHERE id = %s AND store_id = %s",
+                (item["store_offer_id"], store_id),
+            ).fetchone()
+            weighted_cost = Decimal(str(offer_cost_row["cost_price_egp"])).quantize(_MONEY_QUANT)
+            allocations = []
+    else:
+        allocations, weighted_cost = plan_split_batch_fefo(batches, remaining_to_allocate)
 
     for batch_id, take_qty, batch_unit_cost in allocations:
         conn.execute(
@@ -656,7 +686,7 @@ def verify_and_allocate_item_fefo(
         store_id=store_id,
         actor_id=actor_user_id,
         actor_role=role,
-        action="order_item.fefo_allocated",
+        action="order_item.fefo_allocated" if allocations else "order_item.simple_allocated",
         entity_type="order_item",
         entity_id=order_item_id,
         after_json={
@@ -725,6 +755,14 @@ def complete_order_packing(
         entity_id=order_id,
         before_json={"status": "picking"},
         after_json={"status": "packed"},
+    )
+    log_transaction_event(
+        conn,
+        event_type="order.packed",
+        user_id=actor_user_id,
+        store_id=store_id,
+        order_id=order_id,
+        details={"status": "packed"},
     )
     return {"order_id": str(order_id), "status": "packed"}
 

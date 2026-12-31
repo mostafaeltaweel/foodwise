@@ -795,11 +795,28 @@ class RecipeInteractionSummaryOut(_ReadModel):
 # ---------------------------------------------------------------------------
 # Context 3 — Public Stores, Addresses, Carts, Checkout & Orders
 # ---------------------------------------------------------------------------
+class StoreFeatureFlags(_ReadModel):
+    enable_fefo_batches: bool = True
+    require_barcode_scan: bool = True
+    enable_substitutions: bool = True
+    enable_cod: bool = True
+    enable_instapay: bool = True
+    enable_promo_banners: bool = True
+    enable_meal_planner: bool = True
+    enable_ai_copilot: bool = True
+    enable_customer_feedback: bool = True
+    enable_client_error_logging: bool = True
+
+
 class PublicStoreOut(_ReadModel):
     id: UUID
     name_ar: str
     name_en: str | None = None
     delivery_fee_egp: Decimal = Decimal("0.00")
+    free_delivery_threshold_egp: Decimal | None = None
+    min_order_egp: Decimal = Decimal("0.00")
+    store_is_open: bool = True
+    feature_flags: StoreFeatureFlags = Field(default_factory=StoreFeatureFlags)
 
 
 class CustomerAddressCreate(_StrictInput):
@@ -1213,7 +1230,7 @@ class PickerOrderOut(_ReadModel):
 
 
 class PickerAllocateRequest(_StrictInput):
-    scanned_barcode: str = Field(min_length=1, max_length=64)
+    scanned_barcode: str = Field(default="", max_length=64)
     qty_to_pick: int | None = Field(default=None, ge=1, le=500)
 
 
@@ -1345,7 +1362,15 @@ class SkuMarginHealthOut(_ReadModel):
     product_id: UUID
     name_ar: str
     name_en: str | None = None
+    brand: str | None = None
+    category: str | None = None
     barcode: str | None = None
+    pack_size_value: Decimal | None = None
+    pack_size_unit: CanonicalUnit | None = None
+    is_perishable: bool = False
+    image_url: str | None = None
+    primary_ingredient_id: UUID | None = None
+    primary_ingredient_name_ar: str | None = None
     price_egp: Decimal
     cost_price_egp: Decimal
     markdown_pct: Decimal
@@ -1357,6 +1382,105 @@ class SkuMarginHealthOut(_ReadModel):
     margin_status: MarginStatus
     is_active: bool
     last_updated: datetime
+
+
+class StoreProductCreate(_StrictInput):
+    name_ar: str = Field(min_length=1, max_length=200)
+    name_en: str | None = Field(default=None, max_length=200)
+    brand: str | None = Field(default=None, max_length=120)
+    category: str | None = Field(default=None, max_length=120)
+    barcode: str | None = Field(default=None, max_length=64)
+    pack_size_value: Decimal = Field(default=Decimal("1"), gt=Decimal("0"), max_digits=12, decimal_places=3)
+    pack_size_unit: CanonicalUnit = "pcs"
+    is_perishable: bool = False
+    image_url: str | None = Field(default=None, max_length=600)
+    primary_ingredient_id: UUID | None = None
+    price_egp: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    cost_price_egp: Decimal = Field(gt=Decimal("0"), max_digits=12, decimal_places=2)
+    markdown_pct: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    min_margin_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    initial_qty: int = Field(default=0, ge=0, le=50000)
+    initial_expires_at: date | None = None
+    initial_lot_code: str | None = Field(default=None, max_length=80)
+    is_active: bool = True
+
+
+class StoreOfferCatalogUpdate(_StrictInput):
+    name_ar: str | None = Field(default=None, min_length=1, max_length=200)
+    name_en: str | None = Field(default=None, max_length=200)
+    brand: str | None = Field(default=None, max_length=120)
+    category: str | None = Field(default=None, max_length=120)
+    barcode: str | None = Field(default=None, max_length=64)
+    pack_size_value: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=3)
+    pack_size_unit: CanonicalUnit | None = None
+    is_perishable: bool | None = None
+    image_url: str | None = Field(default=None, max_length=600)
+    primary_ingredient_id: UUID | None = None
+    price_egp: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    cost_price_egp: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    markdown_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    min_margin_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
+    on_hand_qty: int | None = Field(default=None, ge=0, le=50000)
+    is_active: bool | None = None
+
+
+BannerTheme = Literal["brand", "emerald", "navy", "sunset"]
+BannerCtaTarget = Literal["store", "recipes", "meal_plan", "category"]
+
+
+class StoreBannerCreate(_StrictInput):
+    title_ar: str = Field(min_length=1, max_length=140)
+    title_en: str | None = Field(default=None, max_length=140)
+    subtitle_ar: str | None = Field(default=None, max_length=240)
+    subtitle_en: str | None = Field(default=None, max_length=240)
+    badge_text_ar: str | None = Field(default=None, max_length=40)
+    badge_text_en: str | None = Field(default=None, max_length=40)
+    image_url: str | None = Field(default=None, max_length=600)
+    gradient_theme: BannerTheme = "brand"
+    cta_target: BannerCtaTarget = "store"
+    cta_value: str | None = Field(default=None, max_length=120)
+    sort_order: int = Field(default=0, ge=-100, le=1000)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_active: bool = True
+
+
+class StoreBannerUpdate(_StrictInput):
+    title_ar: str | None = Field(default=None, min_length=1, max_length=140)
+    title_en: str | None = Field(default=None, max_length=140)
+    subtitle_ar: str | None = Field(default=None, max_length=240)
+    subtitle_en: str | None = Field(default=None, max_length=240)
+    badge_text_ar: str | None = Field(default=None, max_length=40)
+    badge_text_en: str | None = Field(default=None, max_length=40)
+    image_url: str | None = Field(default=None, max_length=600)
+    gradient_theme: BannerTheme | None = None
+    cta_target: BannerCtaTarget | None = None
+    cta_value: str | None = Field(default=None, max_length=120)
+    sort_order: int | None = Field(default=None, ge=-100, le=1000)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_active: bool | None = None
+
+
+class StoreBannerOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    title_ar: str
+    title_en: str | None = None
+    subtitle_ar: str | None = None
+    subtitle_en: str | None = None
+    badge_text_ar: str | None = None
+    badge_text_en: str | None = None
+    image_url: str | None = None
+    gradient_theme: BannerTheme
+    cta_target: BannerCtaTarget
+    cta_value: str | None = None
+    sort_order: int = 0
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_active: bool = True
+    created_at: datetime
+    updated_at: datetime
 
 
 class StoreOfferAdminUpdate(_StrictInput):
@@ -1424,20 +1548,28 @@ class StoreSettingsOut(_ReadModel):
     store_id: UUID
     min_margin_pct: Decimal
     customer_delivery_fee_egp: Decimal
+    free_delivery_threshold_egp: Decimal | None = None
+    min_order_egp: Decimal = Decimal("0.00")
+    store_is_open: bool = True
     monthly_fixed_overhead_egp: Decimal
     sla_pick_minutes: int
     reservation_ttl_minutes: int
     near_expiry_days: int
+    feature_flags: StoreFeatureFlags = Field(default_factory=StoreFeatureFlags)
     updated_at: datetime
 
 
 class StoreSettingsUpdate(_StrictInput):
     min_margin_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"), max_digits=5, decimal_places=2)
     customer_delivery_fee_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    free_delivery_threshold_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    min_order_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    store_is_open: bool | None = None
     monthly_fixed_overhead_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     sla_pick_minutes: int | None = Field(default=None, gt=0, le=240)
     reservation_ttl_minutes: int | None = Field(default=None, gt=0, le=120)
     near_expiry_days: int | None = Field(default=None, ge=0, le=365)
+    feature_flags: dict[str, bool] | None = None
 
 
 class AuditLogOut(_ReadModel):
@@ -1451,3 +1583,85 @@ class AuditLogOut(_ReadModel):
     before_json: dict[str, Any] | None = None
     after_json: dict[str, Any] | None = None
     created_at: datetime
+
+
+class TransactionLogOut(_ReadModel):
+    id: UUID
+    user_id: UUID | None = None
+    user_name: str | None = None
+    household_id: UUID | None = None
+    store_id: UUID | None = None
+    order_id: UUID | None = None
+    event_type: str
+    details_json: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+ErrorSeverity = Literal["warning", "error", "critical"]
+ErrorSource = Literal["backend", "frontend"]
+
+
+class ClientErrorCreate(_StrictInput):
+    store_id: UUID | None = None
+    endpoint_or_path: str = Field(min_length=1, max_length=300)
+    message: str = Field(min_length=1, max_length=800)
+    severity: ErrorSeverity = "error"
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    error_code: str | None = Field(default=None, max_length=80)
+    stack_excerpt: str | None = Field(default=None, max_length=1200)
+
+
+class AppErrorLogOut(_ReadModel):
+    id: UUID
+    source: ErrorSource
+    severity: ErrorSeverity
+    store_id: UUID | None = None
+    user_id: UUID | None = None
+    endpoint_or_path: str
+    http_status: int | None = None
+    error_code: str | None = None
+    message: str
+    stack_excerpt: str | None = None
+    user_agent: str | None = None
+    request_id: str | None = None
+    is_resolved: bool
+    resolved_by: UUID | None = None
+    resolved_at: datetime | None = None
+    created_at: datetime
+
+
+FeedbackCategory = Literal["bug", "feature_request", "missing_product", "order_issue", "general"]
+FeedbackStatus = Literal["new", "in_review", "resolved", "dismissed"]
+
+
+class CustomerFeedbackCreate(_StrictInput):
+    store_id: UUID | None = None
+    household_id: UUID | None = None
+    category: FeedbackCategory = "general"
+    rating: int | None = Field(default=None, ge=1, le=5)
+    message: str = Field(min_length=3, max_length=1500)
+    page_path: str | None = Field(default=None, max_length=200)
+    contact_info: str | None = Field(default=None, max_length=120)
+
+
+class CustomerFeedbackOut(_ReadModel):
+    id: UUID
+    store_id: UUID | None = None
+    user_id: UUID | None = None
+    user_name: str | None = None
+    household_id: UUID | None = None
+    category: FeedbackCategory
+    rating: int | None = None
+    message: str
+    page_path: str | None = None
+    contact_info: str | None = None
+    status: FeedbackStatus
+    admin_note: str | None = None
+    handled_by: UUID | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CustomerFeedbackAdminUpdate(_StrictInput):
+    status: FeedbackStatus | None = None
+    admin_note: str | None = Field(default=None, max_length=600)

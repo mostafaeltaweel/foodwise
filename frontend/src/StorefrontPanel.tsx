@@ -2,11 +2,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
   ApiError,
+  DEFAULT_STORE_FEATURE_FLAGS,
   type CartOut,
   type CustomerAddress,
   type OrderOut,
   type PaymentMethod,
   type PublicStore,
+  type StoreBanner,
   type StorefrontOffer,
 } from "./lib/api";
 import { COPY, pickLocalized, type Lang } from "./lib/i18n";
@@ -59,6 +61,7 @@ export function StorefrontPanel({
   const [view, setView] = useState<StorefrontView>("catalog");
   const [stores, setStores] = useState<PublicStore[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
+  const [banners, setBanners] = useState<StoreBanner[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [activeCategory, setActiveCategory] = useState("");
   const [query, setQuery] = useState(initialQuery ?? "");
@@ -131,6 +134,12 @@ export function StorefrontPanel({
         if (!cancelled) setCategories(list);
       })
       .catch(() => undefined);
+    api
+      .publicBanners(selectedStoreId)
+      .then((list) => {
+        if (!cancelled) setBanners(list);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -196,6 +205,14 @@ export function StorefrontPanel({
   }, [token, householdId, selectedStoreId]);
 
   const selectedStore = stores.find((s) => s.id === selectedStoreId) ?? null;
+  const storeFlags = { ...DEFAULT_STORE_FEATURE_FLAGS, ...(selectedStore?.feature_flags || {}) };
+  const storeIsOpen = selectedStore?.store_is_open ?? true;
+  const minOrderEgp = Number(selectedStore?.min_order_egp ?? 0);
+  const freeDeliveryAt = selectedStore?.free_delivery_threshold_egp
+    ? Number(selectedStore.free_delivery_threshold_egp)
+    : null;
+  const cartSubtotalNum = Number(cart?.subtotal_egp ?? 0);
+  const belowMinOrder = minOrderEgp > 0 && cartSubtotalNum < minOrderEgp;
   const cartQtyByOffer = new Map((cart?.items ?? []).map((item) => [item.store_offer_id, item.qty]));
   const totalCartItems = cart?.items.reduce((sum, item) => sum + item.qty, 0) ?? 0;
 
@@ -413,6 +430,60 @@ export function StorefrontPanel({
 
   return (
     <div className="fw-enter mx-auto w-full max-w-6xl space-y-6">
+      {/* Store Closed Banner */}
+      {selectedStore && !storeIsOpen && (
+        <div className="rounded-2xl border border-danger/30 bg-danger-soft px-4 py-3 text-center text-sm font-extrabold text-danger">
+          {lang === "ar"
+            ? "المتجر مغلق مؤقتًا لاستقبال الطلبات — يمكنك تصفح المنتجات وحفظها في سلتك."
+            : "Store is temporarily closed for new orders — you can still browse."}
+        </div>
+      )}
+
+      {/* Promo Banners Carousel */}
+      {storeFlags.enable_promo_banners && banners.length > 0 && view === "catalog" && (
+        <section className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1">
+          {banners.map((b) => {
+            const themeGrad =
+              b.gradient_theme === "emerald"
+                ? "from-[#047857] via-[#059669] to-[#0f172a]"
+                : b.gradient_theme === "navy"
+                  ? "from-[#0f172a] via-[#1e3a8a] to-[#334155]"
+                  : b.gradient_theme === "sunset"
+                    ? "from-[#be123c] via-[#f97316] to-[#facc15]"
+                    : "from-[#F96302] via-[#ea580c] to-[#182230]";
+            return (
+              <article
+                key={b.id}
+                className={`relative min-w-[88%] snap-start overflow-hidden rounded-3xl bg-gradient-to-l ${themeGrad} p-5 text-white shadow-sm sm:min-w-[460px] sm:flex-1`}
+              >
+                {b.image_url && (
+                  <img
+                    src={b.image_url}
+                    alt={pickLocalized(lang, b.title_ar, b.title_en)}
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30"
+                  />
+                )}
+                <div className="relative space-y-1.5">
+                  {b.badge_text_ar && (
+                    <span className="inline-block rounded-full bg-white/25 px-3 py-0.5 text-[11px] font-extrabold">
+                      {pickLocalized(lang, b.badge_text_ar, b.badge_text_en)}
+                    </span>
+                  )}
+                  <h3 className="text-lg font-extrabold sm:text-xl">
+                    {pickLocalized(lang, b.title_ar, b.title_en)}
+                  </h3>
+                  {(b.subtitle_ar || b.subtitle_en) && (
+                    <p className="text-xs font-medium text-white/90 sm:text-sm">
+                      {pickLocalized(lang, b.subtitle_ar ?? "", b.subtitle_en)}
+                    </p>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
+
       {/* Header, Top Segmented Switcher (Products | My Orders) & Search */}
       <section className="fw-card space-y-4 p-5 sm:p-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1084,31 +1155,47 @@ export function StorefrontPanel({
 
                   {/* Payment Method */}
                   <div className="space-y-2 border-t pt-3 text-xs">
+                    {freeDeliveryAt !== null && cartSubtotalNum < freeDeliveryAt && (
+                      <div className="rounded-xl bg-safe-soft px-3 py-2 text-[11px] font-bold text-safe">
+                        {lang === "ar"
+                          ? `أضف ${(freeDeliveryAt - cartSubtotalNum).toFixed(2)} ج.م للحصول على توصيل مجاني!`
+                          : `Add ${(freeDeliveryAt - cartSubtotalNum).toFixed(2)} EGP more for free delivery!`}
+                      </div>
+                    )}
+                    {belowMinOrder && (
+                      <div className="rounded-xl bg-brand-soft px-3 py-2 text-[11px] font-bold text-brand">
+                        {lang === "ar"
+                          ? `الحد الأدنى للطلب ${minOrderEgp.toFixed(2)} ج.م (ينقص ${(minOrderEgp - cartSubtotalNum).toFixed(2)} ج.م).`
+                          : `Minimum order is ${minOrderEgp.toFixed(2)} EGP.`}
+                      </div>
+                    )}
                     <h4 className="font-extrabold">{t.paymentMethod}</h4>
                     <div className="space-y-1.5">
                       {(
                         [
-                          ["cod", t.payCod],
-                          ["instapay", t.payInstapay],
-                          ["wallet", t.payWallet],
+                          ["cod", t.payCod, storeFlags.enable_cod],
+                          ["instapay", t.payInstapay, storeFlags.enable_instapay],
+                          ["wallet", t.payWallet, storeFlags.enable_instapay],
                         ] as const
-                      ).map(([code, label]) => (
-                        <label
-                          key={code}
-                          className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 font-semibold ${
-                            paymentMethod === code ? "border-brand bg-brand-soft/45 text-ink" : "bg-white text-muted"
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="drawer-payment-method"
-                            checked={paymentMethod === code}
-                            onChange={() => setPaymentMethod(code)}
-                            className="accent-brand"
-                          />
-                          <span>{label}</span>
-                        </label>
-                      ))}
+                      )
+                        .filter(([, , enabled]) => enabled)
+                        .map(([code, label]) => (
+                          <label
+                            key={code}
+                            className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 font-semibold ${
+                              paymentMethod === code ? "border-brand bg-brand-soft/45 text-ink" : "bg-white text-muted"
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="drawer-payment-method"
+                              checked={paymentMethod === code}
+                              onChange={() => setPaymentMethod(code)}
+                              className="accent-brand"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
                     </div>
                     {paymentMethod !== "cod" && (
                       <input
@@ -1127,11 +1214,17 @@ export function StorefrontPanel({
               <div className="border-t bg-white p-4">
                 <button
                   type="button"
-                  disabled={checkoutBusy || !selectedAddressId}
+                  disabled={checkoutBusy || !selectedAddressId || !storeIsOpen || belowMinOrder}
                   onClick={() => void handleCheckout()}
                   className="min-h-12 w-full rounded-xl bg-brand px-4 text-sm font-extrabold text-white shadow-sm hover:bg-brand-hover disabled:opacity-40"
                 >
-                  {checkoutBusy ? t.placingOrder : `${t.confirmOrder} · ${cart.estimated_total_egp} ${t.egp}`}
+                  {!storeIsOpen
+                    ? lang === "ar"
+                      ? "المتجر مغلق مؤقتًا"
+                      : "Store Closed"
+                    : checkoutBusy
+                      ? t.placingOrder
+                      : `${t.confirmOrder} · ${cart.estimated_total_egp} ${t.egp}`}
                 </button>
               </div>
             )}

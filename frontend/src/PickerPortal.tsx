@@ -3,6 +3,7 @@ import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 import {
   api,
   ApiError,
+  DEFAULT_STORE_FEATURE_FLAGS,
   type OrderStatus,
   type PickerOrder,
   type PickerOrderItem,
@@ -76,6 +77,8 @@ export function PickerPortal({
   );
   const activeMembership =
     allowedMemberships.find((m) => m.store_id === selectedStoreId) ?? null;
+  const activeStore = stores.find((s) => s.id === selectedStoreId) ?? null;
+  const storeFlags = { ...DEFAULT_STORE_FEATURE_FLAGS, ...(activeStore?.feature_flags || {}) };
 
   const [statusFilter, setStatusFilter] = useState<"" | OrderStatus>("");
   const [orders, setOrders] = useState<PickerOrder[]>([]);
@@ -280,7 +283,7 @@ export function PickerPortal({
   const handleAllocateItem = async (orderId: string, item: PickerOrderItem) => {
     if (!token || !selectedStoreId) return;
     const scanned = (barcodeDrafts[item.id] ?? "").trim();
-    if (!scanned) {
+    if (!scanned && storeFlags.require_barcode_scan) {
       setNotice({
         tone: "warn",
         text: isEn ? "Scan or enter the product barcode first." : "امسح أو أدخل باركود المنتج أولًا.",
@@ -777,13 +780,15 @@ export function PickerPortal({
                               </div>
                               {order.status === "picking" && !isReplaced && !isDone && (
                                 <div className="flex flex-wrap gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleOpenSubstitutes(order.id, item)}
-                                    className="min-h-8 rounded-lg border border-brand/35 bg-white px-2.5 text-[11px] font-bold text-brand hover:bg-brand-soft"
-                                  >
-                                    {isEn ? "Safe Substitute" : "بديل آمن"}
-                                  </button>
+                                  {storeFlags.enable_substitutions && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenSubstitutes(order.id, item)}
+                                      className="min-h-8 rounded-lg border border-brand/35 bg-white px-2.5 text-[11px] font-bold text-brand hover:bg-brand-soft"
+                                    >
+                                      {isEn ? "Safe Substitute" : "بديل آمن"}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -825,28 +830,32 @@ export function PickerPortal({
                               !isDone &&
                               item.substitution_status !== "proposed" && (
                                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                                  <input
-                                    dir="ltr"
-                                    placeholder={item.barcode || (isEn ? "Scan barcode" : "أدخل الباركود")}
-                                    value={barcodeDrafts[item.id] ?? ""}
-                                    onChange={(e) =>
-                                      setBarcodeDrafts((prev) => ({
-                                        ...prev,
-                                        [item.id]: e.target.value,
-                                      }))
-                                    }
-                                    className="min-h-9 min-w-[160px] flex-1 rounded-lg border bg-white px-3 font-mono text-xs"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setScanTarget({ orderId: order.id, itemId: item.id, label })
-                                    }
-                                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border bg-white px-3 text-xs font-bold text-ink hover:bg-surface-subtle"
-                                  >
-                                    <BarcodeScanIcon className="h-4 w-4 text-brand" />
-                                    <span>{isEn ? "Scan" : "كاميرا"}</span>
-                                  </button>
+                                  {storeFlags.require_barcode_scan && (
+                                    <>
+                                      <input
+                                        dir="ltr"
+                                        placeholder={item.barcode || (isEn ? "Scan barcode" : "أدخل الباركود")}
+                                        value={barcodeDrafts[item.id] ?? ""}
+                                        onChange={(e) =>
+                                          setBarcodeDrafts((prev) => ({
+                                            ...prev,
+                                            [item.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="min-h-9 min-w-[160px] flex-1 rounded-lg border bg-white px-3 font-mono text-xs"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setScanTarget({ orderId: order.id, itemId: item.id, label })
+                                        }
+                                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border bg-white px-3 text-xs font-bold text-ink hover:bg-surface-subtle"
+                                      >
+                                        <BarcodeScanIcon className="h-4 w-4 text-brand" />
+                                        <span>{isEn ? "Scan" : "كاميرا"}</span>
+                                      </button>
+                                    </>
+                                  )}
                                   <button
                                     type="button"
                                     disabled={busyKey === `alloc-${item.id}`}
@@ -857,9 +866,9 @@ export function PickerPortal({
                                     <span>
                                       {busyKey === `alloc-${item.id}`
                                         ? "…"
-                                        : isEn
-                                          ? "Verify FEFO"
-                                          : "تأكيد FEFO"}
+                                        : storeFlags.enable_fefo_batches
+                                          ? isEn ? "Verify FEFO" : "تأكيد FEFO"
+                                          : isEn ? "Quick Pick" : "تأكيد سريع"}
                                     </span>
                                   </button>
                                 </div>
