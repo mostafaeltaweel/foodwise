@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 import {
@@ -26,11 +26,22 @@ import {
   type TargetScope,
   type UserProfile,
 } from "./lib/api";
-import { AdminPortal } from "./AdminPortal";
 import { FamilyHubPanel } from "./FamilyHubPanel";
-import { MealPlannerPanel } from "./MealPlannerPanel";
-import { PickerPortal } from "./PickerPortal";
-import { StorefrontPanel, type StorefrontView } from "./StorefrontPanel";
+import type { StorefrontView } from "./StorefrontPanel";
+
+const AdminPortal = lazy(() => import("./AdminPortal").then((m) => ({ default: m.AdminPortal })));
+const PickerPortal = lazy(() => import("./PickerPortal").then((m) => ({ default: m.PickerPortal })));
+const MealPlannerPanel = lazy(() =>
+  import("./MealPlannerPanel").then((m) => ({ default: m.MealPlannerPanel })),
+);
+const StorefrontPanel = lazy(() =>
+  import("./StorefrontPanel").then((m) => ({ default: m.StorefrontPanel })),
+);
+const portalLoadingFallback = (
+  <div className="mx-auto max-w-4xl p-8">
+    <div className="fw-skeleton h-48 w-full rounded-3xl" />
+  </div>
+);
 import {
   ALLERGEN_LABELS_BY_LANG,
   COPY,
@@ -4720,47 +4731,51 @@ export default function App() {
 
   if (portalPath === "/picker") {
     return (
-      <PickerPortal
-        lang={lang}
-        token={token}
-        stores={stores}
-        storesState={storesState}
-        backendState={warm}
-        memberships={staffMemberships}
-        hasActiveAdmin={hasActiveAdmin}
-        onRetryConnection={() => void loadStoresAndBootstrap()}
-        onToggleLang={toggleLang}
-        onNavigate={navigatePortal}
-        onOpenAccount={() => {
-          navigatePortal("/");
-          setTab("account");
-        }}
-      />
+      <Suspense fallback={portalLoadingFallback}>
+        <PickerPortal
+          lang={lang}
+          token={token}
+          stores={stores}
+          storesState={storesState}
+          backendState={warm}
+          memberships={staffMemberships}
+          hasActiveAdmin={hasActiveAdmin}
+          onRetryConnection={() => void loadStoresAndBootstrap()}
+          onToggleLang={toggleLang}
+          onNavigate={navigatePortal}
+          onOpenAccount={() => {
+            navigatePortal("/");
+            setTab("account");
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (portalPath === "/admin") {
     return (
-      <AdminPortal
-        lang={lang}
-        token={token}
-        stores={stores}
-        storesState={storesState}
-        backendState={warm}
-        memberships={staffMemberships}
-        hasActiveAdmin={hasActiveAdmin}
-        onRetryConnection={() => void loadStoresAndBootstrap()}
-        onBootstrapCompleted={(membership) => {
-          setStaffMemberships((prev) => [...prev.filter((m) => m.id !== membership.id), membership]);
-          setHasActiveAdmin(true);
-        }}
-        onToggleLang={toggleLang}
-        onNavigate={navigatePortal}
-        onOpenAccount={() => {
-          navigatePortal("/");
-          setTab("account");
-        }}
-      />
+      <Suspense fallback={portalLoadingFallback}>
+        <AdminPortal
+          lang={lang}
+          token={token}
+          stores={stores}
+          storesState={storesState}
+          backendState={warm}
+          memberships={staffMemberships}
+          hasActiveAdmin={hasActiveAdmin}
+          onRetryConnection={() => void loadStoresAndBootstrap()}
+          onBootstrapCompleted={(membership) => {
+            setStaffMemberships((prev) => [...prev.filter((m) => m.id !== membership.id), membership]);
+            setHasActiveAdmin(true);
+          }}
+          onToggleLang={toggleLang}
+          onNavigate={navigatePortal}
+          onOpenAccount={() => {
+            navigatePortal("/");
+            setTab("account");
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -5159,48 +5174,52 @@ export default function App() {
           />
         )}
         {tab === "plan" && (
-          <MealPlannerPanel
-            lang={lang}
-            token={token}
-            householdId={householdId}
-            defaultBudgetEgp={household?.default_budget_egp ?? null}
-            targetScope={mealTargetScope}
-            targetMemberIds={selectedMealMemberIds}
-            onAddShoppingNeeds={addShoppingNeeds}
-            onOpenShoppingList={() => setTab("shopping")}
-            onStoreCartUpdated={(openDrawer) => {
-              setTab("store");
-              setStoreInitialView("catalog");
-              if (openDrawer) setCartDrawerOpen(true);
-            }}
-            onOpenAccount={() => setTab("account")}
-            scopeBar={mealScopeBarNode}
-          />
+          <Suspense fallback={portalLoadingFallback}>
+            <MealPlannerPanel
+              lang={lang}
+              token={token}
+              householdId={householdId}
+              defaultBudgetEgp={household?.default_budget_egp ?? null}
+              targetScope={mealTargetScope}
+              targetMemberIds={selectedMealMemberIds}
+              onAddShoppingNeeds={addShoppingNeeds}
+              onOpenShoppingList={() => setTab("shopping")}
+              onStoreCartUpdated={(openDrawer) => {
+                setTab("store");
+                setStoreInitialView("catalog");
+                if (openDrawer) setCartDrawerOpen(true);
+              }}
+              onOpenAccount={() => setTab("account")}
+              scopeBar={mealScopeBarNode}
+            />
+          </Suspense>
         )}
         {tab === "store" && (
-          <StorefrontPanel
-            lang={lang}
-            token={token}
-            householdId={householdId}
-            initialQuery={storeSeedQuery}
-            initialView={storeInitialView}
-            onConsumeInitialQuery={() => setStoreSeedQuery(null)}
-            onConsumeInitialView={() => setStoreInitialView(null)}
-            cartDrawerOpen={cartDrawerOpen}
-            onOpenCartDrawer={() => setCartDrawerOpen(true)}
-            onCloseCartDrawer={() => setCartDrawerOpen(false)}
-            onCartCountChange={setStoreCartCount}
-            onOpenAccount={() => setTab("account")}
-            onOrderPlaced={handleOrderPlaced}
-            onInventorySynced={(addedCount) => {
-              setInventoryRefreshKey((k) => k + 1);
-              showReactionToast(
-                lang === "en"
-                  ? `Synced ${addedCount} item(s) from your order into Pantry!`
-                  : `تمت إضافة ${addedCount} أصناف من طلبك إلى مخزونك!`,
-              );
-            }}
-          />
+          <Suspense fallback={portalLoadingFallback}>
+            <StorefrontPanel
+              lang={lang}
+              token={token}
+              householdId={householdId}
+              initialQuery={storeSeedQuery}
+              initialView={storeInitialView}
+              onConsumeInitialQuery={() => setStoreSeedQuery(null)}
+              onConsumeInitialView={() => setStoreInitialView(null)}
+              cartDrawerOpen={cartDrawerOpen}
+              onOpenCartDrawer={() => setCartDrawerOpen(true)}
+              onCloseCartDrawer={() => setCartDrawerOpen(false)}
+              onCartCountChange={setStoreCartCount}
+              onOpenAccount={() => setTab("account")}
+              onOrderPlaced={handleOrderPlaced}
+              onInventorySynced={(addedCount) => {
+                setInventoryRefreshKey((k) => k + 1);
+                showReactionToast(
+                  lang === "en"
+                    ? `Synced ${addedCount} item(s) from your order into Pantry!`
+                    : `تمت إضافة ${addedCount} أصناف من طلبك إلى مخزونك!`,
+                );
+              }}
+            />
+          </Suspense>
         )}
         {tab === "search" && (
           <SearchPanel

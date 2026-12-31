@@ -415,12 +415,23 @@ def _resolve_cors_origins(cors_origins: Sequence[str] | None) -> list[str]:
         return ["http://localhost:5173"]
 
 
+def _is_production_env() -> bool:
+    if os.getenv("APP_ENV", "").strip().lower() == "production":
+        return True
+    try:
+        return get_settings().app_env == "production"
+    except ValidationError:
+        return False
+
+
 def create_app(
     *,
     manage_pool: bool = True,
     cors_origins: Sequence[str] | None = None,
+    is_production: bool | None = None,
 ) -> FastAPI:
     """Create and configure the FoodWise AI FastAPI application."""
+    prod = _is_production_env() if is_production is None else is_production
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -438,6 +449,9 @@ def create_app(
         title="FoodWise AI API",
         version="0.2.0",
         description="Egyptian B2B2C smart grocery copilot — Phase 2A (Hybrid RAG & Grounded Copilot)",
+        docs_url=None if prod else "/docs",
+        redoc_url=None if prod else "/redoc",
+        openapi_url=None if prod else "/openapi.json",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -448,6 +462,30 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", "Accept"],
         expose_headers=["Retry-After"],
     )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        path = request.url.path
+        if (
+            path.startswith(
+                (
+                    "/api/v1/staff",
+                    "/api/v1/households",
+                    "/api/v1/profile",
+                    "/api/v1/orders",
+                    "/api/v1/copilot",
+                )
+            )
+            or "/admin" in path
+            or "/picker" in path
+        ):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     _register_exception_handlers(app)
 
     @app.get("/", tags=["system"])
@@ -458,30 +496,32 @@ def create_app(
             "health": "/health",
         }
 
-    @app.get("/api/v1/system/config-check", tags=["system"])
-    def system_config_check() -> dict[str, Any]:
-        """Report whether required settings validate (field names only, never secret values)."""
-        try:
-            cfg = get_settings()
-            return {
-                "config_ready": True,
-                "app_env": cfg.app_env,
-                "timezone": cfg.default_timezone,
-                "cors_origins_count": len(cfg.cors_origins),
-                "missing_or_invalid_fields": [],
-            }
-        except ValidationError as exc:
-            fields = sorted(
-                {
-                    ".".join(str(part) for part in err.get("loc", ()))
-                    for err in exc.errors()
-                    if err.get("loc")
+    if not prod:
+
+        @app.get("/api/v1/system/config-check", tags=["system"])
+        def system_config_check() -> dict[str, Any]:
+            """Report whether required settings validate (field names only, never secret values)."""
+            try:
+                cfg = get_settings()
+                return {
+                    "config_ready": True,
+                    "app_env": cfg.app_env,
+                    "timezone": cfg.default_timezone,
+                    "cors_origins_count": len(cfg.cors_origins),
+                    "missing_or_invalid_fields": [],
                 }
-            )
-            return {
-                "config_ready": False,
-                "missing_or_invalid_fields": fields,
-            }
+            except ValidationError as exc:
+                fields = sorted(
+                    {
+                        ".".join(str(part) for part in err.get("loc", ()))
+                        for err in exc.errors()
+                        if err.get("loc")
+                    }
+                )
+                return {
+                    "config_ready": False,
+                    "missing_or_invalid_fields": fields,
+                }
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health_check(

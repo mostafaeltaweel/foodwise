@@ -1,7 +1,7 @@
 # FoodWise AI — Living Project Context & Codebase Index
 
 - **Last Updated:** `2026-12-31`
-- **Current Milestone:** **Phase 3D Store Operations (`/picker`) & Admin BI / Staff RBAC (`/admin`) Portals** — Bilingual (`AR / EN`, `RTL ↔ LTR`) Unified React PWA routing `/`, `/picker`, and `/admin` over Supabase **`0003f_store_ops_and_admin_bi.sql`** (`foodwise_ops` non-`BYPASSRLS` role, `50/50` RLS tables), Founding Store Admin 1-click bootstrap, Picker barcode verification + split-batch FEFO allocation + 5-step allergen-safe customer-approved substitutions, waste logs, inventory reconciliation, append-only `refund_adjustment_ledger`, 6-state no-double-counting commercial P&L BI, deterministic 7/30d forecast, What-If simulator, near-expiry markdowns, Staff RBAC No-Escalation, and immutable audit trail.
+- **Current Milestone:** **Phase 3E Production Hardening, Vercel `fra1` Backend, Code-Splitting & `0003g` DB Optimization** — Live backend on **Vercel Python 3.12 (`fra1`)** with prod docs hiding (`/docs`/`/openapi.json`/`/config-check` hidden when `APP_ENV=production`) + FastAPI security headers (`nosniff`, `DENY`, `no-referrer`, `no-store` on sensitive routes), Cloudflare **CSP** header + `React.lazy()` code-split `/admin`, `/picker`, Meal Planner & Storefront portals, and **`0003g`** merged RLS policies (`0` duplicate permissive warnings) + 19 covering FK indexes (`50/50` RLS tables).
 - **Update Discipline (For Agents):** Read this file **FIRST** at session start instead of re-reading source, migration, or ETL files. Open individual files only when editing them or checking deep logic. Update this file **in-place** after every migration, new service/route, ETL run, or milestone. **NEVER write secrets, passwords, API keys, or tokens here.**
 
 ---
@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 11 Files / 13 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 12 Files / 14 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -34,6 +34,7 @@
 | `0003d_order_inventory_sync.sql` | Append-only `public.order_inventory_syncs` ledger (`SELECT`/`INSERT` RLS for household members) keeping `public.orders` strictly immutable. |
 | `0003e_custom_pantry_and_market_prices.sql` | Adds `user_inventory.custom_item_name` + 3 inactive allergen-unclassified `custom-pantry-*` sentinels (`v_user_inventory_status` recreated `security_invoker`), RLS-protected `public.household_ingredient_prices` market price book, `shopping_list_items.pricing_source`/`pack_size_value`, and allows active household members to edit existing household meal plans. |
 | `0003f_store_ops_and_admin_bi.sql` | Applied as 3 cohesive migrations (`core`, `functions`, `rls_grants`): dedicated `foodwise_ops` non-login/non-`BYPASSRLS` role, substitution proposal columns + `v_customer_order_items` (`security_invoker`), customer-approved substitution append support in triggers, `fn_authorized_daily_profit` (6-state P&L) + `v_daily_profit_summary` (`security_invoker`), `fn_find_profile_id_by_email` (`can_manage_staff` gated), `fn_is_any_active_store_staff`, and scoped `foodwise_ops` RLS policies. |
+| `0003g_perf_indexes_and_rls_merge.sql` | Merges duplicate permissive `SELECT` policies for `foodwise_backend` on `public.stores` & `public.store_offers` (`0` duplicate warnings) and adds 19 covering FK indexes across commerce/ops tables. |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.
@@ -84,7 +85,7 @@
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`329 passed`** (`0` failed).
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`330 passed`** (`0` failed).
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 

@@ -38,8 +38,8 @@ def _fake_settings() -> Settings:
     )
 
 
-def _make_client(fake_pool: MagicMock | None = None) -> TestClient:
-    app = create_app(manage_pool=False)
+def _make_client(fake_pool: MagicMock | None = None, *, is_production: bool = False) -> TestClient:
+    app = create_app(manage_pool=False, is_production=is_production)
     app.dependency_overrides[get_settings] = _fake_settings
     app.dependency_overrides[get_db_pool] = lambda: fake_pool or MagicMock()
     return TestClient(app)
@@ -435,6 +435,23 @@ def test_system_config_check_never_leaks_secrets(monkeypatch: pytest.MonkeyPatch
     assert "database_url" in bad_body["missing_or_invalid_fields"]
     assert "supabase_url" in bad_body["missing_or_invalid_fields"]
     assert "supabase_anon_key" in bad_body["missing_or_invalid_fields"]
+
+
+def test_production_mode_hides_docs_and_sets_security_headers() -> None:
+    prod_client = _make_client(is_production=True)
+    for path in ("/docs", "/redoc", "/openapi.json", "/api/v1/system/config-check"):
+        resp = prod_client.get(path)
+        assert resp.status_code == 404, f"{path} should be hidden in production (got {resp.status_code})"
+
+    root = prod_client.get("/")
+    assert root.status_code == 200
+    assert root.headers.get("x-content-type-options") == "nosniff"
+    assert root.headers.get("x-frame-options") == "DENY"
+    assert root.headers.get("referrer-policy") == "no-referrer"
+
+    unauth = prod_client.get("/api/v1/staff/me")
+    assert unauth.status_code == 401
+    assert unauth.headers.get("cache-control") == "no-store"
 
 
 def test_bootstrap_status_route_public_response() -> None:
