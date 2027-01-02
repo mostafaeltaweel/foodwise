@@ -20,7 +20,7 @@
 
 ## 2. Database Migrations & Live Data Inventory
 
-### Applied Migrations (`database/migrations/` — 22 Files / 24 Applied on Supabase)
+### Applied Migrations (`database/migrations/` — 23 Files / 25 Applied on Supabase)
 | Migration | Scope |
 | :--- | :--- |
 | `0001_mvp1a.sql` | Core customer, household, inventory, catalog, prices, EU-14 allergens, storage tables + derived expiry `fn_derive_expiry_status` & `v_user_inventory_status`. |
@@ -45,6 +45,7 @@
 | `0003o_fix_cancel_and_offers_grants.sql` | Allows `foodwise_backend` to release `inventory_reservations` on owner pre-pick cancellation (`pending`/`confirmed` → `cancelled`, merged `p_backend_reservations_lock`), widens `orders`/`store_offers` policies to include `confirmed`, and adds minimal column-level `SELECT` on `products`/`profiles` for checkout offer evaluation. |
 | `0004_mvp1d.sql` | Adds `delivery_failed` status & PoD/cost columns on `orders`, `sla_delivery_minutes`/`default_driver_trip_cost_egp` on `store_settings`, creates `delivery_assignments` (salted OTP hash, never exposed to `authenticated`), `driver_location_pings` (24h TTL, `en_route` only), `driver_cash_custody` (generated `shortage_egp`), `realtime.messages` private topic RLS, and `pod-evidence` Storage bucket (`60/60` RLS). |
 | `0005_pos_and_system_recovery.sql` | Adds `cashier` role template & `can_operate_pos` permission, `client_app_version`/`maintenance_mode`/`last_system_restart_*` on `store_settings` + expanded `v_public_stores` (`security_invoker`), scoped `fn_find_customer_for_pos`, 5 RLS POS tables (`pos_shifts`, `pos_cash_movements`, `pos_sales`, `pos_sale_items` with column-revoked cost, `pos_sale_returns`), widens `waste_logs` insert policy, and unifies Online+POS inside `fn_authorized_daily_profit` (`65/65` RLS). |
+| `0005b_harden_otp_and_tracking_grants.sql` | Security & live-map fix caught by E2E: revokes `delivery_otp_hash` & write grants on `delivery_assignments`/`driver_location_pings` from `authenticated`, and grants `SELECT (address_snapshot_json)` on `orders` to `authenticated` so customer `OrderTrackingCard` renders live Leaflet map under RLS. |
 
 ### Architecture Decision Records (`docs/adr/` & `docs/engineering/`)
 - `ADR-001` Modular Monolith & Phased Migrations · `ADR-002` Tenant Isolation, `security_invoker` Views & Staff RBAC · `ADR-003` Dual-Level 5-State Fail-Closed Allergens · `ADR-004` Derived Expiry, Verified Units & Confirmed FEFO · `ADR-005` Grounded Hybrid RAG & Zero-Math AI · `ADR-006` Financial Snapshots & Append-Only Refund Ledger · `docs/engineering/database-migration-runbook.md`.

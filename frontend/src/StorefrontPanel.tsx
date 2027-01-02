@@ -1298,7 +1298,7 @@ export function StorefrontPanel({
                           {lang === "ar" ? "خصم العرض الخاص" : "Special Offer Discount"}
                           {cart.applied_offer_title ? ` (${cart.applied_offer_title})` : ""}
                         </span>
-                        <span>
+                        <span dir="ltr" className="whitespace-nowrap">
                           -{cart.offer_discount_egp} {t.egp}
                         </span>
                       </div>

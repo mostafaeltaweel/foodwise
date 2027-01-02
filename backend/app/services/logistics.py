@@ -868,7 +868,10 @@ def driver_complete_delivery(
         )
         if not is_valid:
             remaining = max(0, _OTP_MAX_ATTEMPTS - new_attempts)
-            raise StoreOpsError(f"كود التسليم غير صحيح. المحاولات المتبقية: {remaining}")
+            return {
+                "_otp_error": f"كود التسليم غير صحيح. المحاولات المتبقية: {remaining}",
+                "otp_attempts": new_attempts,
+            }
     else:
         if not payload.pod_photo_url or not payload.pod_photo_url.startswith("https://"):
             raise StoreOpsError("يرجى رفع صورة إثبات التسليم أولًا.")

@@ -40,7 +40,7 @@ from app.services.logistics import (
     refresh_customer_delivery_otp,
     settle_cod_custody,
 )
-from app.services.store_ops import StoreOpsForbiddenError
+from app.services.store_ops import StoreOpsError, StoreOpsForbiddenError
 
 router = APIRouter()
 
@@ -202,7 +202,11 @@ def post_driver_complete(
     pool: Annotated[Any, Depends(get_db_pool)],
 ) -> dict[str, Any]:
     with db.ops_write_transaction(user_id=user.id, pool=pool) as conn:
-        return driver_complete_delivery(conn, assignment_id=assignment_id, actor_user_id=user.id, payload=payload)
+        result = driver_complete_delivery(conn, assignment_id=assignment_id, actor_user_id=user.id, payload=payload)
+    # Raise AFTER transaction commit so otp_attempts increment & audit_logs persist!
+    if "_otp_error" in result:
+        raise StoreOpsError(str(result["_otp_error"]))
+    return result
 
 
 @router.post("/api/v1/driver/assignments/{assignment_id}/fail", tags=["driver"])

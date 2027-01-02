@@ -32,15 +32,16 @@ export function OrderTrackingCard({ lang, token, householdId, order }: Props) {
     try {
       const res = await api.customerOrderTracking(householdId, order.id, token);
       setTracking(res);
+      setErr(null);
       if (res.live_tracking_active && res.driver_lat && res.driver_lng) {
         setLiveDriverPos({ lat: Number(res.driver_lat), lng: Number(res.driver_lng) });
       } else {
         setLiveDriverPos(null);
       }
-    } catch {
-      /* ignore transient fetch */
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : isEn ? "Could not load tracking" : "تعذّر تحميل بيانات التتبع");
     }
-  }, [householdId, order.id, token]);
+  }, [householdId, order.id, token, isEn]);
 
   useEffect(() => {
     if (!open) return;
