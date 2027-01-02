@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   api,
   ApiError,
   DEFAULT_STORE_FEATURE_FLAGS,
   type StoreFeatureFlags,
   type StoreSettings,
+  type SystemRestartAction,
+  type SystemStatus,
 } from "../../lib/api";
 import type { Lang } from "../../lib/i18n";
 
@@ -121,11 +123,24 @@ const FLAG_META: Array<{
     descAr: "إرسال أخطاء المتصفح (بدون بيانات حساسة) لسجل الأخطاء.",
     descEn: "Capture sanitized browser errors in Admin Error Logs.",
   },
+  {
+    key: "enable_pos",
+    group: "ops",
+    ar: "نظام الكاشير بالمحل (POS)",
+    en: "In-Store Cashier POS (/pos)",
+    descAr: "تفعيل شاشة نقطة البيع والورديات والإيصالات الحرارية المرتبطة بالمخزون والأرباح.",
+    descEn: "Enable in-store POS checkout, cashier shifts, and thermal receipts.",
+  },
 ];
 
 export function AdminSettingsSection({ lang, token, storeId, settings, onSaved, onNotice }: Props) {
   const isEn = lang === "en";
   const [busy, setBusy] = useState(false);
+  const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
+  const [sysBusy, setSysBusy] = useState<SystemRestartAction | "refresh" | null>(null);
+  const [restartReason, setRestartReason] = useState("");
+  const [hardConfirm, setHardConfirm] = useState("");
+  const [maintDraft, setMaintDraft] = useState({ ar: "", en: "" });
   const [draft, setDraft] = useState({
     customer_delivery_fee_egp: "25.00",
     free_delivery_threshold_egp: "",
@@ -153,7 +168,69 @@ export function AdminSettingsSection({ lang, token, storeId, settings, onSaved, 
       near_expiry_days: settings.near_expiry_days,
       feature_flags: { ...DEFAULT_STORE_FEATURE_FLAGS, ...(settings.feature_flags || {}) },
     });
+    setMaintDraft({
+      ar: settings.maintenance_message_ar ?? "",
+      en: settings.maintenance_message_en ?? "",
+    });
   }, [settings]);
+
+  const loadSystemStatus = useCallback(async () => {
+    setSysBusy("refresh");
+    try {
+      const st = await api.adminSystemStatus(storeId, token);
+      setSysStatus(st);
+    } catch {
+      // Non-store_admin users simply don't see system diagnostics
+      setSysStatus(null);
+    } finally {
+      setSysBusy(null);
+    }
+  }, [storeId, token]);
+
+  useEffect(() => {
+    void loadSystemStatus();
+  }, [loadSystemStatus]);
+
+  const runSystemAction = async (
+    action: SystemRestartAction,
+    opts?: { maintenance_mode?: boolean },
+  ) => {
+    setSysBusy(action);
+    onNotice(null);
+    try {
+      const res = await api.adminSystemRestart(
+        storeId,
+        {
+          action,
+          reason: restartReason.trim() || null,
+          confirm_phrase: action === "hard_redeploy" ? hardConfirm.trim() : null,
+          maintenance_mode: opts?.maintenance_mode,
+          maintenance_message_ar:
+            action === "force_client_reload" ? maintDraft.ar.trim() || null : undefined,
+          maintenance_message_en:
+            action === "force_client_reload" ? maintDraft.en.trim() || null : undefined,
+        },
+        token,
+      );
+      onNotice({ tone: "ok", text: isEn ? res.message_en : res.message_ar });
+      setHardConfirm("");
+      await loadSystemStatus();
+      if (action === "force_client_reload") {
+        // Also let current admin reload immediately only if they press the button
+        if (settings) {
+          onSaved({
+            ...settings,
+            client_app_version: res.client_app_version,
+            maintenance_mode: res.maintenance_mode,
+          });
+        }
+      }
+    } catch (err) {
+      onNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Error" });
+    } finally {
+      setSysBusy(null);
+    }
+  };
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -332,6 +409,209 @@ export function AdminSettingsSection({ lang, token, storeId, settings, onSaved, 
           {busy ? "…" : isEn ? "Save All Settings" : "حفظ جميع الإعدادات"}
         </button>
       </div>
+
+      {/* System Recovery & Restart Center (store_admin only) */}
+      <section className="fw-card space-y-4 border-brand/25 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-ink">
+              {isEn
+                ? "System Recovery & Restart Center"
+                : "مركز إنعاش وإعادة تشغيل النظام (Server & Users Restart)"}
+            </h3>
+            <p className="text-xs text-muted">
+              {isEn
+                ? "Recover connections, force-reload all user apps, toggle maintenance, or trigger a full Vercel redeploy."
+                : "إنعاش السيرفر والاتصالات، إجبار تطبيقات المستخدمين على التحديث، وضع الصيانة، أو إعادة تشغيل خادم Vercel."}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={sysBusy !== null}
+            onClick={() => void loadSystemStatus()}
+            className="min-h-9 rounded-xl border px-3 text-xs font-bold hover:bg-canvas disabled:opacity-50"
+          >
+            {sysBusy === "refresh" ? "…" : isEn ? "Refresh Status" : "تحديث الحالة"}
+          </button>
+        </div>
+
+        {sysStatus ? (
+          <>
+            <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-5">
+              <div className="rounded-xl border bg-canvas/60 p-3">
+                <div className="text-[10px] font-bold text-muted">{isEn ? "Database" : "قاعدة البيانات"}</div>
+                <div className={`mt-1 text-sm font-extrabold ${sysStatus.db_ok ? "text-safe" : "text-danger"}`}>
+                  {sysStatus.db_ok ? `${sysStatus.db_latency_ms} ms` : "ERR"}
+                </div>
+              </div>
+              <div className="rounded-xl border bg-canvas/60 p-3">
+                <div className="text-[10px] font-bold text-muted">{isEn ? "App Version" : "نسخة التطبيق"}</div>
+                <div className="mt-1 text-sm font-extrabold text-ink">v{sysStatus.client_app_version}</div>
+              </div>
+              <div className="rounded-xl border bg-canvas/60 p-3">
+                <div className="text-[10px] font-bold text-muted">{isEn ? "Maintenance" : "وضع الصيانة"}</div>
+                <div
+                  className={`mt-1 text-sm font-extrabold ${
+                    sysStatus.maintenance_mode ? "text-danger" : "text-safe"
+                  }`}
+                >
+                  {sysStatus.maintenance_mode ? (isEn ? "ON" : "مفعّل") : isEn ? "OFF" : "متوقف"}
+                </div>
+              </div>
+              <div className="rounded-xl border bg-canvas/60 p-3">
+                <div className="text-[10px] font-bold text-muted">{isEn ? "Open POS Shifts" : "ورديات POS مفتوحة"}</div>
+                <div className="mt-1 text-sm font-extrabold text-ink">{sysStatus.open_pos_shifts}</div>
+              </div>
+              <div className="rounded-xl border bg-canvas/60 p-3">
+                <div className="text-[10px] font-bold text-muted">{isEn ? "Vercel Hook" : "رابط Vercel"}</div>
+                <div
+                  className={`mt-1 text-sm font-extrabold ${
+                    sysStatus.vercel_deploy_hook_configured ? "text-safe" : "text-muted"
+                  }`}
+                >
+                  {sysStatus.vercel_deploy_hook_configured
+                    ? isEn ? "Ready" : "جاهز"
+                    : isEn ? "Not set" : "غير مضبوط"}
+                </div>
+              </div>
+            </div>
+
+            {sysStatus.last_system_restart_at && (
+              <p className="text-[11px] text-muted">
+                {isEn ? "Last restart action:" : "آخر عملية إعادة تشغيل:"}{" "}
+                <span className="font-bold text-ink">
+                  {new Date(sysStatus.last_system_restart_at).toLocaleString(isEn ? "en-GB" : "ar-EG")}
+                </span>
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+              <label className="space-y-1">
+                <span className="font-bold text-muted">
+                  {isEn ? "Reason (Audit Log)" : "سبب إعادة التشغيل (للسجل)"}
+                </span>
+                <input
+                  value={restartReason}
+                  onChange={(e) => setRestartReason(e.target.value)}
+                  placeholder={isEn ? "e.g. Post-update reload" : "مثال: بعد تحديث الأسعار"}
+                  className="min-h-10 w-full rounded-xl border px-3"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-bold text-muted">
+                  {isEn ? "Maintenance Message (AR)" : "رسالة الصيانة (عربي)"}
+                </span>
+                <input
+                  value={maintDraft.ar}
+                  onChange={(e) => setMaintDraft((p) => ({ ...p, ar: e.target.value }))}
+                  placeholder="نحدّث النظام الآن، سنعود خلال دقيقة."
+                  className="min-h-10 w-full rounded-xl border px-3"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-bold text-muted">
+                  {isEn ? "Maintenance Message (EN)" : "رسالة الصيانة (إنجليزي)"}
+                </span>
+                <input
+                  value={maintDraft.en}
+                  onChange={(e) => setMaintDraft((p) => ({ ...p, en: e.target.value }))}
+                  placeholder="Updating the system, back in a minute."
+                  className="min-h-10 w-full rounded-xl border px-3"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <button
+                type="button"
+                disabled={sysBusy !== null}
+                onClick={() => void runSystemAction("soft_recovery")}
+                className="min-h-11 rounded-xl border border-safe/40 bg-safe-soft px-4 text-xs font-extrabold text-safe hover:bg-safe hover:text-white disabled:opacity-50"
+              >
+                {sysBusy === "soft_recovery"
+                  ? "…"
+                  : isEn ? "Soft Server Restart" : "إنعاش السيرفر والاتصالات"}
+              </button>
+              <button
+                type="button"
+                disabled={sysBusy !== null}
+                onClick={() => void runSystemAction("force_client_reload")}
+                className="min-h-11 rounded-xl border border-brand/40 bg-brand-soft px-4 text-xs font-extrabold text-brand hover:bg-brand hover:text-white disabled:opacity-50"
+              >
+                {sysBusy === "force_client_reload"
+                  ? "…"
+                  : isEn ? "Reload All Users Now" : "إعادة تشغيل تطبيق المستخدمين"}
+              </button>
+              <button
+                type="button"
+                disabled={sysBusy !== null}
+                onClick={() =>
+                  void runSystemAction("force_client_reload", {
+                    maintenance_mode: !sysStatus.maintenance_mode,
+                  })
+                }
+                className={`min-h-11 rounded-xl border px-4 text-xs font-extrabold disabled:opacity-50 ${
+                  sysStatus.maintenance_mode
+                    ? "border-safe bg-safe text-white"
+                    : "border-danger/40 bg-danger-soft text-danger hover:bg-danger hover:text-white"
+                }`}
+              >
+                {sysStatus.maintenance_mode
+                  ? isEn ? "Disable Maintenance Mode" : "إنهاء وضع الصيانة"
+                  : isEn ? "Enable Maintenance Mode" : "تفعيل وضع الصيانة"}
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-danger/30 bg-danger-soft/30 p-3.5">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-xs">
+                  <div className="font-extrabold text-danger">
+                    {isEn ? "Full Backend Redeploy (Vercel)" : "إعادة تشغيل خادم Vercel بالكامل"}
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {sysStatus.vercel_deploy_hook_configured
+                      ? isEn
+                        ? "Type RESTART then click to trigger a full rebuild (~40s)."
+                        : "اكتب RESTART ثم اضغط لإعادة بناء وتشغيل السيرفر (~40 ثانية)."
+                      : isEn
+                        ? "Optional: set VERCEL_DEPLOY_HOOK_URL in Vercel Environment Variables."
+                        : "اختياري: أضف VERCEL_DEPLOY_HOOK_URL داخل متغيرات بيئة Vercel لتفعيل هذا الزر."}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={hardConfirm}
+                    onChange={(e) => setHardConfirm(e.target.value)}
+                    placeholder="RESTART"
+                    disabled={!sysStatus.vercel_deploy_hook_configured || sysBusy !== null}
+                    className="min-h-10 w-28 rounded-xl border bg-white px-3 text-xs font-bold uppercase disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      !sysStatus.vercel_deploy_hook_configured ||
+                      hardConfirm.trim().toUpperCase() !== "RESTART" ||
+                      sysBusy !== null
+                    }
+                    onClick={() => void runSystemAction("hard_redeploy")}
+                    className="min-h-10 rounded-xl bg-danger px-4 text-xs font-extrabold text-white hover:opacity-90 disabled:opacity-40"
+                  >
+                    {sysBusy === "hard_redeploy"
+                      ? "…"
+                      : isEn ? "Hard Restart" : "إعادة تشغيل كاملة"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-muted">
+            {isEn
+              ? "System recovery controls are restricted to Store Administrators."
+              : "أدوات إنعاش وإعادة تشغيل النظام متاحة لمدير المتجر (Store Admin) فقط."}
+          </p>
+        )}
+      </section>
     </form>
   );
 }

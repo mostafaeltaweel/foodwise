@@ -85,7 +85,11 @@ def _get_store_public_config(conn: Any, store_id: UUID) -> dict[str, Any]:
             free_delivery_threshold_egp,
             min_order_egp,
             store_is_open,
-            feature_flags
+            feature_flags,
+            client_app_version,
+            maintenance_mode,
+            maintenance_message_ar,
+            maintenance_message_en
         FROM public.v_public_stores
         WHERE id = %s
         LIMIT 1
@@ -99,6 +103,10 @@ def _get_store_public_config(conn: Any, store_id: UUID) -> dict[str, Any]:
             "min_order_egp": Decimal("0.00"),
             "store_is_open": True,
             "feature_flags": StoreFeatureFlags(),
+            "client_app_version": 1,
+            "maintenance_mode": False,
+            "maintenance_message_ar": None,
+            "maintenance_message_en": None,
         }
     fee_val = (
         row.get("delivery_fee_egp")
@@ -115,6 +123,10 @@ def _get_store_public_config(conn: Any, store_id: UUID) -> dict[str, Any]:
         "min_order_egp": Decimal(str(row.get("min_order_egp") or "0.00")).quantize(_QUANT),
         "store_is_open": bool(row.get("store_is_open", True)),
         "feature_flags": StoreFeatureFlags.model_validate(row.get("feature_flags") or {}),
+        "client_app_version": int(row.get("client_app_version") or 1),
+        "maintenance_mode": bool(row.get("maintenance_mode", False)),
+        "maintenance_message_ar": row.get("maintenance_message_ar"),
+        "maintenance_message_en": row.get("maintenance_message_en"),
     }
 
 
@@ -139,7 +151,9 @@ def list_public_stores_with_settings(conn: Any) -> list[PublicStoreOut]:
         SELECT
             id, name_ar, name_en, delivery_fee_egp,
             free_delivery_threshold_egp, min_order_egp,
-            store_is_open, feature_flags
+            store_is_open, feature_flags,
+            client_app_version, maintenance_mode,
+            maintenance_message_ar, maintenance_message_en
         FROM public.v_public_stores
         ORDER BY name_ar ASC, id ASC
         """

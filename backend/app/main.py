@@ -126,6 +126,7 @@ from app.schemas import (
     WhatIfSimulationRequest,
 )
 from app.routers.logistics import router as logistics_router
+from app.routers.pos import router as pos_router
 from app.services.barcode import (
     fetch_open_food_facts,
     lookup_barcode_in_db,
@@ -2959,6 +2960,7 @@ def create_app(
             return delete_offer_automation(conn, store_id=store_id, rule_id=rule_id)
 
     app.include_router(logistics_router)
+    app.include_router(pos_router)
     return app
 
 

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     )
     # Strictly server-side; optional until privileged admin/worker flows need it
     supabase_service_role_key: SecretStr | None = None
+    # Optional Vercel Deploy Hook URL for Admin Hard Server Redeploy (server-side only)
+    vercel_deploy_hook_url: SecretStr | None = None
 
     # Gemini API credentials & models (optional in MVP 1A; required for MVP 1B+ AI calls)
     gemini_api_key: SecretStr | None = None
@@ -78,6 +80,7 @@ class Settings(BaseSettings):
         "supabase_service_role_key",
         "gemini_api_key",
         "usda_fdc_api_key",
+        "vercel_deploy_hook_url",
     )
     @classmethod
     def validate_non_empty_secret(cls, value: SecretStr | None) -> SecretStr | None:
@@ -86,6 +89,16 @@ class Settings(BaseSettings):
         raw = value.get_secret_value().strip()
         if not raw:
             raise ValueError("Secret value cannot be empty or whitespace")
+        return SecretStr(raw)
+
+    @field_validator("vercel_deploy_hook_url")
+    @classmethod
+    def validate_vercel_deploy_hook_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw.startswith("https://api.vercel.com/"):
+            raise ValueError("vercel_deploy_hook_url must start with 'https://api.vercel.com/'")
         return SecretStr(raw)
 
     @field_validator("cors_origins", mode="before")

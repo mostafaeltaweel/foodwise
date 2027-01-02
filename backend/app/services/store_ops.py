@@ -51,6 +51,7 @@ ALLOWLISTED_PERMISSIONS: tuple[str, ...] = (
     "can_manage_staff",
     "can_cancel_orders",
     "can_settle_cash",
+    "can_operate_pos",
 )
 
 
@@ -79,9 +80,11 @@ def resolve_effective_permissions(
         if role_template == "store_admin":
             return True
         if role_template == "dispatch_manager":
-            return perm in ("can_cancel_orders", "can_settle_cash")
+            return perm in ("can_cancel_orders", "can_settle_cash", "can_operate_pos")
         if role_template == "catalog_pricing_manager":
             return perm in ("can_view_costs", "can_edit_prices")
+        if role_template == "cashier":
+            return perm == "can_operate_pos"
         return False
 
     return StaffPermissionsOut(
@@ -90,6 +93,7 @@ def resolve_effective_permissions(
         can_manage_staff=_has("can_manage_staff"),
         can_cancel_orders=_has("can_cancel_orders"),
         can_settle_cash=_has("can_settle_cash"),
+        can_operate_pos=_has("can_operate_pos"),
     )
 
 

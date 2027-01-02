@@ -53,7 +53,7 @@ interface AdminPortalProps {
   onRetryConnection: () => void;
   onBootstrapCompleted: (membership: StaffMembership) => void;
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/admin") => void;
+  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin") => void;
   onOpenAccount: () => void;
 }
 
@@ -65,6 +65,7 @@ const ROLE_OPTIONS: Array<{ value: StaffRoleTemplate; ar: string; en: string }> 
   { value: "dispatch_manager", ar: "مدير تشغيل وتوصيل", en: "Dispatch Manager" },
   { value: "picker_packer", ar: "محضّر طلبات (Picker)", en: "Picker / Packer" },
   { value: "delivery_driver", ar: "مندوب توصيل", en: "Delivery Driver" },
+  { value: "cashier", ar: "كاشير (POS)", en: "Cashier (POS)" },
 ];
 
 const PERM_KEYS: Array<{ key: StaffPermissionKey; ar: string; en: string }> = [
@@ -73,6 +74,7 @@ const PERM_KEYS: Array<{ key: StaffPermissionKey; ar: string; en: string }> = [
   { key: "can_manage_staff", ar: "إدارة الموظفين والتدقيق", en: "Manage staff & audit" },
   { key: "can_cancel_orders", ar: "إلغاء الطلبات والمطابقة", en: "Cancel orders & reconcile" },
   { key: "can_settle_cash", ar: "تسوية عهدة الكاش", en: "Settle COD cash" },
+  { key: "can_operate_pos", ar: "تشغيل الكاشير (POS)", en: "Operate Store POS" },
 ];
 
 export function AdminPortal({
@@ -361,6 +363,13 @@ export function AdminPortal({
               className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
             >
               {isEn ? "Driver" : "المندوب"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/pos")}
+              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+            >
+              {isEn ? "POS" : "الكاشير"}
             </button>
             <button
               type="button"

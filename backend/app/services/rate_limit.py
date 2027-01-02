@@ -153,3 +153,16 @@ def enforce_user_rate_limit(
 ) -> None:
     """Enforce a rate limit keyed by `{scope}:user:{user_id}`."""
     limiter.enforce(f"{scope}:user:{user_id}")
+
+
+def reset_all_limiters() -> int:
+    """Clear all in-memory rate-limit buckets and return cleared bucket count."""
+    cleared = (
+        barcode_limiter.tracked_keys_count
+        + ingredients_limiter.tracked_keys_count
+        + ai_limiter.tracked_keys_count
+    )
+    barcode_limiter.reset()
+    ingredients_limiter.reset()
+    ai_limiter.reset()
+    return cleared

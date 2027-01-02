@@ -331,6 +331,7 @@ export interface StoreFeatureFlags {
   enable_ai_copilot: boolean;
   enable_customer_feedback: boolean;
   enable_client_error_logging: boolean;
+  enable_pos: boolean;
 }
 
 export const DEFAULT_STORE_FEATURE_FLAGS: StoreFeatureFlags = {
@@ -346,6 +347,7 @@ export const DEFAULT_STORE_FEATURE_FLAGS: StoreFeatureFlags = {
   enable_ai_copilot: true,
   enable_customer_feedback: true,
   enable_client_error_logging: true,
+  enable_pos: true,
 };
 
 export interface PublicStore {
@@ -357,6 +359,10 @@ export interface PublicStore {
   min_order_egp?: string;
   store_is_open?: boolean;
   feature_flags?: StoreFeatureFlags;
+  client_app_version?: number;
+  maintenance_mode?: boolean;
+  maintenance_message_ar?: string | null;
+  maintenance_message_en?: string | null;
 }
 
 export interface CustomerAddress {
@@ -756,14 +762,16 @@ export type StaffRoleTemplate =
   | "dispatch_manager"
   | "picker_packer"
   | "delivery_driver"
-  | "catalog_pricing_manager";
+  | "catalog_pricing_manager"
+  | "cashier";
 
 export type StaffPermissionKey =
   | "can_view_costs"
   | "can_edit_prices"
   | "can_manage_staff"
   | "can_cancel_orders"
-  | "can_settle_cash";
+  | "can_settle_cash"
+  | "can_operate_pos";
 
 export type WasteReason =
   | "expired"
@@ -787,6 +795,7 @@ export interface StaffPermissions {
   can_manage_staff: boolean;
   can_cancel_orders: boolean;
   can_settle_cash: boolean;
+  can_operate_pos: boolean;
 }
 
 export interface StaffMembership {
@@ -1332,6 +1341,11 @@ export interface StoreSettings {
   reservation_ttl_minutes: number;
   near_expiry_days: number;
   feature_flags: StoreFeatureFlags;
+  client_app_version?: number;
+  maintenance_mode?: boolean;
+  maintenance_message_ar?: string | null;
+  maintenance_message_en?: string | null;
+  last_system_restart_at?: string | null;
   updated_at: string;
 }
 
@@ -2511,6 +2525,143 @@ export const api = {
       { method: "POST" },
       token,
     ),
+  // -------------------------------------------------------------------------
+  // Omnichannel Store POS (/pos) & Admin System Recovery
+  // -------------------------------------------------------------------------
+  posActiveShift: (storeId: string, token: string) =>
+    request<PosShift | null>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/shifts/active`,
+      {},
+      token,
+    ),
+  posOpenShift: (
+    storeId: string,
+    payload: { opening_float_egp: string; notes?: string | null },
+    token: string,
+  ) =>
+    request<PosShift>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/shifts/open`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  posShifts: (storeId: string, token: string, limit = 25) =>
+    request<PosShift[]>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/shifts?limit=${limit}`,
+      {},
+      token,
+    ),
+  posRecordCashMovement: (
+    storeId: string,
+    shiftId: string,
+    payload: { movement_type: "paid_in" | "paid_out"; amount_egp: string; reason: string },
+    token: string,
+  ) =>
+    request<PosCashMovement>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/shifts/${encodeURIComponent(shiftId)}/cash-movements`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  posCloseShift: (
+    storeId: string,
+    shiftId: string,
+    payload: { counted_cash_egp: string; notes?: string | null },
+    token: string,
+  ) =>
+    request<PosShift>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/shifts/${encodeURIComponent(shiftId)}/close`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  posCatalog: (
+    storeId: string,
+    token: string,
+    opts?: { q?: string; barcode?: string; limit?: number },
+  ) => {
+    const sp = new URLSearchParams();
+    if (opts?.q) sp.set("q", opts.q);
+    if (opts?.barcode) sp.set("barcode", opts.barcode);
+    if (opts?.limit) sp.set("limit", String(opts.limit));
+    const qs = sp.toString();
+    return request<PosCatalogItem[]>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/catalog${qs ? `?${qs}` : ""}`,
+      {},
+      token,
+    );
+  },
+  posCreateSale: (
+    storeId: string,
+    payload: {
+      shift_id: string;
+      items: Array<{ store_offer_id: string; qty: string; item_discount_egp?: string }>;
+      discount_egp?: string;
+      payment_method: PosPaymentMethod;
+      cash_paid_egp?: string;
+      card_paid_egp?: string;
+      instapay_paid_egp?: string;
+      tendered_cash_egp?: string | null;
+      payment_reference?: string | null;
+      customer_query?: string | null;
+      notes?: string | null;
+    },
+    token: string,
+  ) =>
+    request<PosSale>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/sales`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  posSales: (storeId: string, token: string, q?: string, limit = 30) => {
+    const sp = new URLSearchParams({ limit: String(limit) });
+    if (q) sp.set("q", q);
+    return request<PosSale[]>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/sales?${sp.toString()}`,
+      {},
+      token,
+    );
+  },
+  posCreateReturn: (
+    storeId: string,
+    saleId: string,
+    payload: {
+      sale_item_id: string;
+      shift_id?: string | null;
+      qty: string;
+      disposition: "return_to_stock" | "return_to_waste";
+      refund_method: "cash" | "card" | "instapay" | "wallet";
+      reason: string;
+    },
+    token: string,
+  ) =>
+    request<PosReturnResult>(
+      `/api/v1/pos/${encodeURIComponent(storeId)}/sales/${encodeURIComponent(saleId)}/returns`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  myPosReceipts: (token: string, limit = 25) =>
+    request<PosSale[]>(`/api/v1/pos/my-receipts?limit=${limit}`, {}, token),
+  adminSystemStatus: (storeId: string, token: string) =>
+    request<SystemStatus>(
+      `/api/v1/admin/stores/${encodeURIComponent(storeId)}/system/status`,
+      {},
+      token,
+    ),
+  adminSystemRestart: (
+    storeId: string,
+    payload: {
+      action: SystemRestartAction;
+      reason?: string | null;
+      confirm_phrase?: string | null;
+      maintenance_mode?: boolean | null;
+      maintenance_message_ar?: string | null;
+      maintenance_message_en?: string | null;
+    },
+    token: string,
+  ) =>
+    request<SystemRestartResult>(
+      `/api/v1/admin/stores/${encodeURIComponent(storeId)}/system/restart`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
 };
 
 export type AssignmentStatus =
@@ -2674,4 +2825,143 @@ export interface CustomerOtpRefresh {
   otp_code: string;
   expires_at: string;
   attempts_remaining: number;
+}
+
+export type PosPaymentMethod = "cash" | "card" | "instapay" | "wallet" | "split";
+export type SystemRestartAction = "soft_recovery" | "force_client_reload" | "hard_redeploy";
+
+export interface PosCashMovement {
+  id: string;
+  shift_id: string;
+  store_id: string;
+  movement_type: "paid_in" | "paid_out";
+  amount_egp: string;
+  reason: string;
+  actor_id: string;
+  created_at: string;
+}
+
+export interface PosShift {
+  id: string;
+  store_id: string;
+  cashier_id: string;
+  cashier_name: string;
+  status: "open" | "closed";
+  opening_float_egp: string;
+  expected_cash_egp: string | null;
+  counted_cash_egp: string | null;
+  variance_egp: string | null;
+  cash_sales_egp: string;
+  card_sales_egp: string;
+  instapay_sales_egp: string;
+  cash_refunds_egp: string;
+  paid_in_egp: string;
+  paid_out_egp: string;
+  sales_count: number;
+  notes: string | null;
+  opened_at: string;
+  closed_at: string | null;
+  closed_by: string | null;
+}
+
+export interface PosCatalogItem {
+  store_offer_id: string;
+  product_id: string;
+  name_ar: string;
+  name_en: string | null;
+  brand: string | null;
+  barcode: string | null;
+  image_url: string | null;
+  price_egp: string;
+  sellable_qty: number;
+  package_quantity: string | null;
+  package_unit: string | null;
+}
+
+export interface PosSaleItem {
+  id: string;
+  sale_id: string;
+  store_offer_id: string;
+  product_id: string;
+  product_name_ar: string;
+  product_name_en: string | null;
+  barcode: string | null;
+  qty: string;
+  unit_price_egp: string;
+  item_discount_egp: string;
+  line_total_egp: string;
+  returned_qty: string;
+}
+
+export interface PosSale {
+  id: string;
+  store_id: string;
+  shift_id: string;
+  receipt_number: string;
+  cashier_id: string;
+  cashier_name: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  status: "completed" | "partially_refunded" | "refunded";
+  payment_method: PosPaymentMethod;
+  gross_sales_egp: string;
+  discount_egp: string;
+  net_sales_egp: string;
+  cash_paid_egp: string;
+  card_paid_egp: string;
+  instapay_paid_egp: string;
+  tendered_cash_egp: string;
+  change_due_egp: string;
+  payment_reference: string | null;
+  notes: string | null;
+  created_at: string;
+  items: PosSaleItem[];
+}
+
+export interface PosReturnResult {
+  id: string;
+  store_id: string;
+  sale_id: string;
+  sale_item_id: string;
+  shift_id: string | null;
+  qty: string;
+  disposition: "return_to_stock" | "return_to_waste";
+  refund_method: "cash" | "card" | "instapay" | "wallet";
+  sales_adjustment_egp: string;
+  cogs_reversal_egp: string;
+  reason: string;
+  actor_id: string;
+  sale_status: "completed" | "partially_refunded" | "refunded";
+  created_at: string;
+}
+
+export interface SystemStatus {
+  store_id: string;
+  db_ok: boolean;
+  db_latency_ms: number;
+  pool_size: number;
+  pool_available: number;
+  client_app_version: number;
+  maintenance_mode: boolean;
+  maintenance_message_ar: string | null;
+  maintenance_message_en: string | null;
+  last_system_restart_at: string | null;
+  open_pos_shifts: number;
+  vercel_deploy_hook_configured: boolean;
+  server_time_utc: string;
+}
+
+export interface SystemRestartResult {
+  action: SystemRestartAction;
+  ok: boolean;
+  message_ar: string;
+  message_en: string;
+  client_app_version: number;
+  maintenance_mode: boolean;
+  released_reservations: number;
+  cleared_rate_limit_keys: number;
+  redeploy_triggered: boolean;
+  pool_reinitialized: boolean;
+  performed_at: string;
 }

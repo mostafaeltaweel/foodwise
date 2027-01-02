@@ -817,6 +817,7 @@ class StoreFeatureFlags(_ReadModel):
     enable_ai_copilot: bool = True
     enable_customer_feedback: bool = True
     enable_client_error_logging: bool = True
+    enable_pos: bool = True
 
 
 class PublicStoreOut(_ReadModel):
@@ -828,6 +829,10 @@ class PublicStoreOut(_ReadModel):
     min_order_egp: Decimal = Decimal("0.00")
     store_is_open: bool = True
     feature_flags: StoreFeatureFlags = Field(default_factory=StoreFeatureFlags)
+    client_app_version: int = 1
+    maintenance_mode: bool = False
+    maintenance_message_ar: str | None = None
+    maintenance_message_en: str | None = None
 
 
 class CustomerAddressCreate(_StrictInput):
@@ -1126,6 +1131,7 @@ StaffRoleTemplate = Literal[
     "picker_packer",
     "delivery_driver",
     "catalog_pricing_manager",
+    "cashier",
 ]
 StaffPermissionKey = Literal[
     "can_view_costs",
@@ -1133,6 +1139,7 @@ StaffPermissionKey = Literal[
     "can_manage_staff",
     "can_cancel_orders",
     "can_settle_cash",
+    "can_operate_pos",
 ]
 WasteReason = Literal[
     "expired",
@@ -1157,6 +1164,7 @@ class StaffPermissionsOut(BaseModel):
     can_manage_staff: bool = False
     can_cancel_orders: bool = False
     can_settle_cash: bool = False
+    can_operate_pos: bool = False
 
 
 class StaffMembershipOut(_ReadModel):
@@ -1591,6 +1599,11 @@ class StoreSettingsOut(_ReadModel):
     reservation_ttl_minutes: int
     near_expiry_days: int
     feature_flags: StoreFeatureFlags = Field(default_factory=StoreFeatureFlags)
+    client_app_version: int = 1
+    maintenance_mode: bool = False
+    maintenance_message_ar: str | None = None
+    maintenance_message_en: str | None = None
+    last_system_restart_at: datetime | None = None
     updated_at: datetime
 
 
@@ -1607,6 +1620,9 @@ class StoreSettingsUpdate(_StrictInput):
     reservation_ttl_minutes: int | None = Field(default=None, gt=0, le=120)
     near_expiry_days: int | None = Field(default=None, ge=0, le=365)
     feature_flags: dict[str, bool] | None = None
+    maintenance_mode: bool | None = None
+    maintenance_message_ar: str | None = Field(default=None, max_length=400)
+    maintenance_message_en: str | None = Field(default=None, max_length=400)
 
 
 class AuditLogOut(_ReadModel):
@@ -2155,3 +2171,224 @@ class CustomerOtpRefreshOut(BaseModel):
     otp_code: str
     expires_at: datetime
     attempts_remaining: int
+
+
+# ---------------------------------------------------------------------------
+# Context 3 — Omnichannel Store POS (/pos) & Admin System Recovery
+# ---------------------------------------------------------------------------
+PosPaymentMethod = Literal["cash", "card", "instapay", "wallet", "split"]
+PosRefundMethod = Literal["cash", "card", "instapay", "wallet"]
+PosCashMovementType = Literal["paid_in", "paid_out"]
+PosReturnDisposition = Literal["return_to_stock", "return_to_waste"]
+SystemRestartAction = Literal["soft_recovery", "force_client_reload", "hard_redeploy"]
+
+
+class PosShiftOpenRequest(_StrictInput):
+    opening_float_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class PosShiftCloseRequest(_StrictInput):
+    counted_cash_egp: Decimal = Field(ge=Decimal("0.00"), max_digits=12, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class PosCashMovementCreate(_StrictInput):
+    movement_type: PosCashMovementType
+    amount_egp: Decimal = Field(gt=Decimal("0.00"), max_digits=12, decimal_places=2)
+    reason: str = Field(min_length=2, max_length=240)
+
+
+class PosCashMovementOut(_ReadModel):
+    id: UUID
+    shift_id: UUID
+    store_id: UUID
+    movement_type: PosCashMovementType
+    amount_egp: Decimal
+    reason: str
+    actor_id: UUID
+    created_at: datetime
+
+
+class PosShiftOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    cashier_id: UUID
+    cashier_name: str = ""
+    status: Literal["open", "closed"]
+    opening_float_egp: Decimal
+    expected_cash_egp: Decimal | None = None
+    counted_cash_egp: Decimal | None = None
+    variance_egp: Decimal | None = None
+    cash_sales_egp: Decimal = Decimal("0.00")
+    card_sales_egp: Decimal = Decimal("0.00")
+    instapay_sales_egp: Decimal = Decimal("0.00")
+    cash_refunds_egp: Decimal = Decimal("0.00")
+    paid_in_egp: Decimal = Decimal("0.00")
+    paid_out_egp: Decimal = Decimal("0.00")
+    sales_count: int = 0
+    notes: str | None = None
+    opened_at: datetime
+    closed_at: datetime | None = None
+    closed_by: UUID | None = None
+
+
+class PosCatalogItemOut(_ReadModel):
+    store_offer_id: UUID
+    product_id: UUID
+    name_ar: str
+    name_en: str | None = None
+    brand: str | None = None
+    barcode: str | None = None
+    image_url: str | None = None
+    price_egp: Decimal
+    sellable_qty: int
+    package_quantity: Decimal | None = None
+    package_unit: str | None = None
+
+
+class PosSaleLineInput(_StrictInput):
+    store_offer_id: UUID
+    qty: Decimal = Field(gt=Decimal("0.000"), le=Decimal("999.000"), max_digits=12, decimal_places=3)
+    item_discount_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+
+
+class PosSaleCreate(_StrictInput):
+    shift_id: UUID
+    items: list[PosSaleLineInput] = Field(min_length=1, max_length=200)
+    discount_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    payment_method: PosPaymentMethod = "cash"
+    cash_paid_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    card_paid_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    instapay_paid_egp: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    tendered_cash_egp: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), max_digits=12, decimal_places=2
+    )
+    payment_reference: str | None = Field(default=None, max_length=120)
+    customer_query: str | None = Field(default=None, max_length=160)
+    notes: str | None = Field(default=None, max_length=400)
+
+
+class PosSaleItemOut(_ReadModel):
+    id: UUID
+    sale_id: UUID
+    store_offer_id: UUID
+    product_id: UUID
+    product_name_ar: str
+    product_name_en: str | None = None
+    barcode: str | None = None
+    qty: Decimal
+    unit_price_egp: Decimal
+    item_discount_egp: Decimal
+    line_total_egp: Decimal
+    returned_qty: Decimal = Decimal("0.000")
+
+
+class PosSaleOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    shift_id: UUID
+    receipt_number: str
+    cashier_id: UUID
+    cashier_name: str = ""
+    customer_id: UUID | None = None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    status: Literal["completed", "partially_refunded", "refunded"]
+    payment_method: PosPaymentMethod
+    gross_sales_egp: Decimal
+    discount_egp: Decimal
+    net_sales_egp: Decimal
+    cash_paid_egp: Decimal
+    card_paid_egp: Decimal
+    instapay_paid_egp: Decimal
+    tendered_cash_egp: Decimal
+    change_due_egp: Decimal
+    payment_reference: str | None = None
+    notes: str | None = None
+    created_at: datetime
+    items: list[PosSaleItemOut] = Field(default_factory=list)
+
+
+class PosReturnCreate(_StrictInput):
+    sale_item_id: UUID
+    shift_id: UUID | None = None
+    qty: Decimal = Field(gt=Decimal("0.000"), le=Decimal("999.000"), max_digits=12, decimal_places=3)
+    disposition: PosReturnDisposition = "return_to_waste"
+    refund_method: PosRefundMethod = "cash"
+    reason: str = Field(min_length=2, max_length=300)
+
+
+class PosReturnOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    sale_id: UUID
+    sale_item_id: UUID
+    shift_id: UUID | None = None
+    qty: Decimal
+    disposition: PosReturnDisposition
+    refund_method: PosRefundMethod
+    sales_adjustment_egp: Decimal
+    cogs_reversal_egp: Decimal
+    reason: str
+    actor_id: UUID
+    sale_status: Literal["completed", "partially_refunded", "refunded"]
+    created_at: datetime
+
+
+class SystemStatusOut(_ReadModel):
+    store_id: UUID
+    db_ok: bool
+    db_latency_ms: int
+    pool_size: int = 0
+    pool_available: int = 0
+    client_app_version: int = 1
+    maintenance_mode: bool = False
+    maintenance_message_ar: str | None = None
+    maintenance_message_en: str | None = None
+    last_system_restart_at: datetime | None = None
+    open_pos_shifts: int = 0
+    vercel_deploy_hook_configured: bool = False
+    server_time_utc: datetime
+
+
+class SystemRestartRequest(_StrictInput):
+    action: SystemRestartAction
+    reason: str | None = Field(default=None, max_length=300)
+    confirm_phrase: str | None = Field(default=None, max_length=40)
+    maintenance_mode: bool | None = None
+    maintenance_message_ar: str | None = Field(default=None, max_length=400)
+    maintenance_message_en: str | None = Field(default=None, max_length=400)
+
+    @model_validator(mode="after")
+    def validate_hard_redeploy_confirm(self) -> "SystemRestartRequest":
+        if self.action == "hard_redeploy":
+            if (self.confirm_phrase or "").strip().upper() != "RESTART":
+                raise ValueError("Type RESTART to confirm a full server redeploy")
+        return self
+
+
+class SystemRestartOut(_ReadModel):
+    action: SystemRestartAction
+    ok: bool
+    message_ar: str
+    message_en: str
+    client_app_version: int
+    maintenance_mode: bool
+    released_reservations: int = 0
+    cleared_rate_limit_keys: int = 0
+    redeploy_triggered: bool = False
+    pool_reinitialized: bool = False
+    performed_at: datetime

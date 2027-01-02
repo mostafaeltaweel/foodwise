@@ -34,7 +34,7 @@ interface PickerPortalProps {
   hasActiveAdmin: boolean | null;
   onRetryConnection: () => void;
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/admin") => void;
+  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin") => void;
   onOpenAccount: () => void;
 }
 
@@ -548,6 +548,13 @@ export function PickerPortal({
               className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
             >
               {isEn ? "Driver" : "المندوب"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/pos")}
+              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+            >
+              {isEn ? "POS" : "الكاشير"}
             </button>
             <button
               type="button"

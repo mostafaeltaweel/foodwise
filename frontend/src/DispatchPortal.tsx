@@ -22,7 +22,7 @@ interface Props {
   memberships: StaffMembership[];
   onRetryConnection: () => void;
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/admin") => void;
+  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin") => void;
   onOpenAccount: () => void;
 }
 
@@ -242,6 +242,7 @@ export function DispatchPortal({
                 { p: "/", ar: "العميل", en: "Store" },
                 { p: "/picker", ar: "التحضير", en: "Picker" },
                 { p: "/driver", ar: "المندوب", en: "Driver" },
+                { p: "/pos", ar: "الكاشير", en: "POS" },
                 { p: "/admin", ar: "الإدارة", en: "Admin" },
               ] as const
             ).map((btn) => (

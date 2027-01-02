@@ -42,6 +42,9 @@ const DispatchPortal = lazy(() =>
 const DriverPortal = lazy(() =>
   import("./DriverPortal").then((m) => ({ default: m.DriverPortal })),
 );
+const PosPortal = lazy(() =>
+  import("./PosPortal").then((m) => ({ default: m.PosPortal })),
+);
 const MealPlannerPanel = lazy(() =>
   import("./MealPlannerPanel").then((m) => ({ default: m.MealPlannerPanel })),
 );
@@ -4055,13 +4058,14 @@ function InventoryPanel({
   );
 }
 
-type PortalPath = "/" | "/picker" | "/dispatch" | "/driver" | "/admin";
+type PortalPath = "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin";
 
 function readPortalPath(): PortalPath {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/picker") return "/picker";
   if (path === "/dispatch") return "/dispatch";
   if (path === "/driver") return "/driver";
+  if (path === "/pos") return "/pos";
   if (path === "/admin") return "/admin";
   return "/";
 }
@@ -4105,6 +4109,46 @@ export default function App() {
   useEffect(() => {
     void loadStoresAndBootstrap();
   }, [loadStoresAndBootstrap]);
+  // Watch server-driven client_app_version so Admin "Force Reload All Users" works cleanly
+  const [reloadPendingMsg, setReloadPendingMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const version = stores[0]?.client_app_version;
+    if (!version || typeof window === "undefined") return;
+    const key = "fw_client_app_version";
+    const stored = Number(window.sessionStorage.getItem(key) || "0");
+    if (!stored) {
+      window.sessionStorage.setItem(key, String(version));
+      return;
+    }
+    if (version > stored) {
+      window.sessionStorage.setItem(key, String(version));
+      setReloadPendingMsg(
+        lang === "en"
+          ? `A new update (v${version}) was pushed by the admin — reloading…`
+          : `تم إطلاق تحديث جديد (v${version}) من الإدارة — جارٍ إعادة تشغيل التطبيق…`,
+      );
+      const timer = window.setTimeout(() => window.location.reload(), 1200);
+      return () => window.clearTimeout(timer);
+    }
+  }, [stores, lang]);
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState === "visible") {
+        void api
+          .stores()
+          .then((list) => {
+            if (list.length > 0) setStores(list);
+          })
+          .catch(() => undefined);
+      }
+    };
+    const interval = window.setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
   const [storeSeedQuery, setStoreSeedQuery] = useState<string | null>(null);
   const [storeInitialView, setStoreInitialView] = useState<StorefrontView | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
@@ -4835,6 +4879,25 @@ export default function App() {
     );
   }
 
+  if (portalPath === "/pos") {
+    return (
+      <Suspense fallback={portalLoadingFallback}>
+        <PosPortal
+          lang={lang}
+          token={token}
+          stores={stores}
+          memberships={staffMemberships}
+          onToggleLang={toggleLang}
+          onNavigate={navigatePortal}
+          onOpenAccount={() => {
+            navigatePortal("/");
+            setTab("account");
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (portalPath === "/admin") {
     return (
       <Suspense fallback={portalLoadingFallback}>
@@ -5021,13 +5084,51 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => navigatePortal("/pos")}
+              className="min-h-8 rounded-lg bg-brand-soft px-3 font-bold text-brand hover:bg-brand hover:text-white"
+            >
+              {lang === "en" ? "POS" : "الكاشير /pos"}
+            </button>
+            <button
+              type="button"
               onClick={() => navigatePortal("/admin")}
               className="min-h-8 rounded-lg bg-brand-soft px-3 font-bold text-brand hover:bg-brand hover:text-white"
             >
               {lang === "en" ? "Admin BI" : "الإدارة /admin"}
             </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="min-h-8 rounded-lg border border-ink/20 bg-white px-2.5 font-bold text-ink hover:bg-canvas"
+              title={lang === "en" ? "Reload App" : "إعادة تشغيل / تحديث التطبيق"}
+            >
+              {lang === "en" ? "↻ Reload" : "↻ تحديث"}
+            </button>
           </div>
         </div>
+      )}
+
+      {reloadPendingMsg && <Banner tone="warn">{reloadPendingMsg}</Banner>}
+      {stores[0]?.maintenance_mode && (
+        <Banner tone="danger">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {(lang === "en"
+                ? stores[0].maintenance_message_en || stores[0].maintenance_message_ar
+                : stores[0].maintenance_message_ar || stores[0].maintenance_message_en) ||
+                (lang === "en"
+                  ? "The store is briefly under maintenance. Please refresh in a moment."
+                  : "المتجر في صيانة مؤقتة حاليًا. يُرجى إعادة المحاولة بعد لحظات.")}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-white px-3 py-1 text-xs font-extrabold text-danger shadow-xs"
+            >
+              {lang === "en" ? "Reload App" : "إعادة تحميل التطبيق"}
+            </button>
+          </div>
+        </Banner>
       )}
 
       {warm === "warming" && <Banner tone="warn">{t.serverWarming}</Banner>}

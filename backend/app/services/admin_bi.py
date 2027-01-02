@@ -1550,7 +1550,11 @@ def get_store_settings(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> Sto
         SELECT store_id, min_margin_pct, customer_delivery_fee_egp,
                free_delivery_threshold_egp, min_order_egp, store_is_open,
                monthly_fixed_overhead_egp, sla_pick_minutes,
-               reservation_ttl_minutes, near_expiry_days, feature_flags, updated_at
+               sla_delivery_minutes, default_driver_trip_cost_egp,
+               reservation_ttl_minutes, near_expiry_days, feature_flags,
+               client_app_version, maintenance_mode,
+               maintenance_message_ar, maintenance_message_en,
+               last_system_restart_at, updated_at
         FROM public.store_settings
         WHERE store_id = %s
         """,
@@ -1571,9 +1575,16 @@ def get_store_settings(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> Sto
         store_is_open=bool(r.get("store_is_open", True)),
         monthly_fixed_overhead_egp=Decimal(str(r["monthly_fixed_overhead_egp"])).quantize(_MONEY_QUANT),
         sla_pick_minutes=int(r["sla_pick_minutes"]),
+        sla_delivery_minutes=int(r.get("sla_delivery_minutes") or 30),
+        default_driver_trip_cost_egp=Decimal(str(r.get("default_driver_trip_cost_egp") or "15.00")).quantize(_MONEY_QUANT),
         reservation_ttl_minutes=int(r["reservation_ttl_minutes"]),
         near_expiry_days=int(r["near_expiry_days"]),
         feature_flags=StoreFeatureFlags.model_validate(r.get("feature_flags") or {}),
+        client_app_version=int(r.get("client_app_version") or 1),
+        maintenance_mode=bool(r.get("maintenance_mode", False)),
+        maintenance_message_ar=r.get("maintenance_message_ar"),
+        maintenance_message_en=r.get("maintenance_message_en"),
+        last_system_restart_at=r.get("last_system_restart_at"),
         updated_at=r["updated_at"],
     )
 
@@ -1600,12 +1611,21 @@ def update_store_settings(
         "store_is_open",
         "monthly_fixed_overhead_egp",
         "sla_pick_minutes",
+        "sla_delivery_minutes",
+        "default_driver_trip_cost_egp",
         "reservation_ttl_minutes",
         "near_expiry_days",
+        "maintenance_mode",
+        "maintenance_message_ar",
+        "maintenance_message_en",
     ):
         if field in payload.model_fields_set:
             val = getattr(payload, field)
-            if val is not None or field == "free_delivery_threshold_egp":
+            if val is not None or field in (
+                "free_delivery_threshold_egp",
+                "maintenance_message_ar",
+                "maintenance_message_en",
+            ):
                 assignments.append(f"{field} = %s")
                 params.append(val)
                 changed[field] = str(val) if isinstance(val, Decimal) else val

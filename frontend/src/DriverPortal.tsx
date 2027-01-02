@@ -18,7 +18,7 @@ interface Props {
   token: string | null;
   memberships: StaffMembership[];
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/admin") => void;
+  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin") => void;
   onOpenAccount: () => void;
 }
 
@@ -311,6 +311,9 @@ export function DriverPortal({
           <div className="flex gap-1.5">
             <button type="button" onClick={() => onNavigate("/dispatch")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
               {isEn ? "Dispatch" : "التوزيع"}
+            </button>
+            <button type="button" onClick={() => onNavigate("/pos")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+              {isEn ? "POS" : "الكاشير"}
             </button>
             <button type="button" onClick={() => onNavigate("/")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
               {isEn ? "Store" : "المتجر"}
