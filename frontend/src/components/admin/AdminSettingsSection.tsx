@@ -513,10 +513,11 @@ export function AdminSettingsSection({ lang, token, storeId, settings, onSaved, 
                   {isEn ? "Maintenance Message (EN)" : "رسالة الصيانة (إنجليزي)"}
                 </span>
                 <input
+                  dir="ltr"
                   value={maintDraft.en}
                   onChange={(e) => setMaintDraft((p) => ({ ...p, en: e.target.value }))}
                   placeholder="Updating the system, back in a minute."
-                  className="min-h-10 w-full rounded-xl border px-3"
+                  className="min-h-10 w-full rounded-xl border px-3 text-left"
                 />
               </label>
             </div>

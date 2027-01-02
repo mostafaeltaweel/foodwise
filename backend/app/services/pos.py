@@ -563,8 +563,8 @@ def list_pos_catalog(
             p.image_url,
             so.price_egp,
             app_private.fn_public_sellable_qty(so.id) AS sellable_qty,
-            p.package_quantity,
-            p.package_unit
+            p.pack_size_value AS package_quantity,
+            p.pack_size_unit AS package_unit
         FROM public.store_offers so
         JOIN public.products p ON p.id = so.product_id
         WHERE {' AND '.join(where)}

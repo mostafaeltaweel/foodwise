@@ -305,6 +305,14 @@ export function DriverPortal({
             )}
           </div>
           <div className="flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => onNavigate("/")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+              {isEn ? "Store" : "العميل"}
+            </button>
+            {portals.picker && (
+              <button type="button" onClick={() => onNavigate("/picker")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+                Picker
+              </button>
+            )}
             {portals.dispatch && (
               <button type="button" onClick={() => onNavigate("/dispatch")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
                 Dispatch
@@ -315,9 +323,11 @@ export function DriverPortal({
                 POS
               </button>
             )}
-            <button type="button" onClick={() => onNavigate("/")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-              {isEn ? "Store" : "المتجر"}
-            </button>
+            {portals.admin && (
+              <button type="button" onClick={() => onNavigate("/admin")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+                BI&Admin
+              </button>
+            )}
             <button type="button" onClick={onToggleLang} className="min-h-9 rounded-xl border border-white/30 bg-white/15 px-3 text-xs font-extrabold">
               {isEn ? "AR" : "EN"}
             </button>
