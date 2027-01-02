@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   ApiError,
@@ -1163,35 +1164,40 @@ export function StorefrontPanel({
       )}
 
       {/* Floating Sticky Cart Summary Bar (catalog only, when cart has items) */}
-      {view === "catalog" && totalCartItems > 0 && !cartDrawerOpen && (
-        <div className="fixed inset-x-4 bottom-20 z-30 mx-auto max-w-xl md:bottom-6">
-          <button
-            type="button"
-            onClick={onOpenCartDrawer}
-            className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl bg-brand px-5 text-white shadow-xl transition-transform hover:bg-brand-hover active:scale-[0.99]"
-          >
-            <span className="flex items-center gap-2.5 text-sm font-extrabold">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-extrabold text-brand">
-                {totalCartItems}
+      {view === "catalog" &&
+        totalCartItems > 0 &&
+        !cartDrawerOpen &&
+        createPortal(
+          <div className="fixed inset-x-4 bottom-[4.75rem] z-30 mx-auto max-w-xl md:bottom-6">
+            <button
+              type="button"
+              onClick={onOpenCartDrawer}
+              className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl bg-brand px-5 text-white shadow-xl transition-transform hover:bg-brand-hover active:scale-[0.99]"
+            >
+              <span className="flex items-center gap-2.5 text-sm font-extrabold">
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-extrabold text-brand">
+                  {totalCartItems}
+                </span>
+                <span>{t.viewCart}</span>
               </span>
-              <span>{t.viewCart}</span>
-            </span>
-            <span className="text-sm font-extrabold">
-              {cart?.estimated_total_egp ?? "0.00"} {t.egp}
-            </span>
-          </button>
-        </div>
-      )}
+              <span className="text-sm font-extrabold">
+                {cart?.estimated_total_egp ?? "0.00"} {t.egp}
+              </span>
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {/* Slide-over Cart & Checkout Drawer */}
-      {cartDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t.cartTitle}>
-          <div
-            className="fixed inset-0 bg-ink/45 backdrop-blur-[2px]"
-            onClick={onCloseCartDrawer}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 flex h-full w-full max-w-md flex-col bg-white shadow-2xl">
+      {cartDrawerOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t.cartTitle}>
+            <div
+              className="fixed inset-0 bg-ink/45 backdrop-blur-[2px]"
+              onClick={onCloseCartDrawer}
+              aria-hidden="true"
+            />
+            <aside className="relative z-10 flex h-[100dvh] w-full max-w-md flex-col bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b px-5 py-4">
               <div className="flex items-center gap-2.5">
                 <ShoppingBagIcon className="h-5 w-5 text-brand" />
@@ -1457,9 +1463,10 @@ export function StorefrontPanel({
                 </button>
               </div>
             )}
-          </aside>
-        </div>
-      )}
+            </aside>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

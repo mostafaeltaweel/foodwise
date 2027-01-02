@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import type { Session } from "@supabase/supabase-js";
 import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 import {
@@ -1057,7 +1058,7 @@ function RecipeDetailModal({
     );
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -1066,7 +1067,7 @@ function RecipeDetailModal({
       onClick={onClose}
     >
       <div
-        className="fw-modal-enter max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
+        className="fw-modal-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white/95 px-5 py-4 backdrop-blur sm:px-7">
@@ -1157,12 +1158,18 @@ function RecipeDetailModal({
                 const isNearExpiry = nearExpirySet.has(line.slug);
                 const isInPantry = matchedSet.has(line.slug);
                 const unitLabel = line.unit in UNIT_LABELS ? UNIT_LABELS[line.unit as CanonicalUnit] : line.unit;
+                const showUnit = unitLabel && unitLabel.toLowerCase() !== "unspec";
+                const cleanNote = (line.display_note ?? "")
+                  .replace(/\[(UNVERIFIED_UNIT|TASTE_ONLY|VERIFIED_UNIT)\]/gi, "")
+                  .replace(/\bunspec\b/gi, "")
+                  .replace(/\s{2,}/g, " ")
+                  .trim();
                 return (
                   <li key={`${line.ingredient_id}-${line.unit}-${line.quantity}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm">
                     <div className="min-w-0">
                       <span className="font-bold text-ink">{line.name_ar}</span>
                       <span className="mr-2 text-xs font-medium text-muted">
-                        ({line.quantity} {unitLabel}{line.display_note ? ` · ${line.display_note}` : ""})
+                        ({line.quantity}{showUnit ? ` ${unitLabel}` : ""}{cleanNote ? ` · ${cleanNote}` : ""})
                       </span>
                       {line.measure_status === "unverified" && (
                         <span className="mt-0.5 block text-xs text-brand">وحدة منزلية غير موثقة للتحويل التلقائي</span>
@@ -1285,7 +1292,8 @@ function RecipeDetailModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -4939,7 +4947,7 @@ export default function App() {
   ];
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-28 sm:px-6 sm:pt-6 md:px-8 md:pb-12">
+    <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-5 px-4 pt-4 pb-28 sm:px-6 sm:pt-6 md:px-8 md:pb-12">
       <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#F96302] via-[#EF5B00] to-[#D94E00] p-5 text-white shadow-md sm:p-6">
         <div
           aria-hidden="true"
@@ -5024,7 +5032,7 @@ export default function App() {
 
       <nav
         aria-label={lang === "ar" ? "التنقل الرئيسي" : "Main navigation"}
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-2xl overflow-x-auto border-t bg-white/95 px-1.5 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-5xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
+        className="fixed inset-x-0 bottom-0 z-30 m-0 mx-auto flex w-full max-w-2xl overflow-x-auto border-t bg-white/95 px-1.5 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-8px_28px_rgba(24,34,48,0.08)] backdrop-blur md:sticky md:top-3 md:max-w-5xl md:rounded-2xl md:border md:p-1.5 md:shadow-sm"
       >
         {navItems.map((item) => {
           const active = tab === item.key;
