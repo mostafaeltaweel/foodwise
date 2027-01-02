@@ -49,6 +49,7 @@ OrderStatus = Literal[
     "packed",
     "out_for_delivery",
     "delivered",
+    "delivery_failed",
     "cancelled",
 ]
 ConstraintType = Literal["allergen", "diet"]
@@ -934,7 +935,10 @@ class OrderOut(_ReadModel):
     customer_delivery_fee_egp: Decimal
     payable_total_egp: Decimal
     dispatched_at: datetime | None = None
+    arrived_at_door_at: datetime | None = None
     delivered_at: datetime | None = None
+    delivery_failed_at: datetime | None = None
+    delivery_failure_reason: str | None = None
     driver_name: str | None = None
     driver_phone: str | None = None
     created_at: datetime
@@ -1243,7 +1247,10 @@ class PickerOrderOut(_ReadModel):
     picking_started_at: datetime | None = None
     packed_at: datetime | None = None
     dispatched_at: datetime | None = None
+    arrived_at_door_at: datetime | None = None
     delivered_at: datetime | None = None
+    delivery_failed_at: datetime | None = None
+    delivery_failure_reason: str | None = None
     driver_name: str | None = None
     driver_phone: str | None = None
     created_at: datetime
@@ -1579,6 +1586,8 @@ class StoreSettingsOut(_ReadModel):
     store_is_open: bool = True
     monthly_fixed_overhead_egp: Decimal
     sla_pick_minutes: int
+    sla_delivery_minutes: int = 30
+    default_driver_trip_cost_egp: Decimal = Decimal("15.00")
     reservation_ttl_minutes: int
     near_expiry_days: int
     feature_flags: StoreFeatureFlags = Field(default_factory=StoreFeatureFlags)
@@ -1593,6 +1602,8 @@ class StoreSettingsUpdate(_StrictInput):
     store_is_open: bool | None = None
     monthly_fixed_overhead_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     sla_pick_minutes: int | None = Field(default=None, gt=0, le=240)
+    sla_delivery_minutes: int | None = Field(default=None, ge=5, le=240)
+    default_driver_trip_cost_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     reservation_ttl_minutes: int | None = Field(default=None, gt=0, le=120)
     near_expiry_days: int | None = Field(default=None, ge=0, le=365)
     feature_flags: dict[str, bool] | None = None
@@ -1938,3 +1949,209 @@ class OfferAutomationOut(_ReadModel):
 
 class OrderCancelRequest(_StrictInput):
     reason: str | None = Field(default=None, max_length=300)
+
+
+# ---------------------------------------------------------------------------
+# MVP 1D — Dispatch Tower (/dispatch), Driver PWA (/driver), GPS, OTP & COD
+# ---------------------------------------------------------------------------
+AssignmentStatus = Literal[
+    "assigned", "en_route", "arrived_at_door", "delivered", "delivery_failed", "reassigned"
+]
+PodMethod = Literal["otp", "photo_doorstep", "photo_doorman"]
+CodStatus = Literal["pending_collection", "collected_by_driver", "settled", "shortage_open"]
+SlaState = Literal["on_track", "warning", "breached", "completed"]
+
+
+class DispatchDriverOut(_ReadModel):
+    user_id: UUID
+    full_name: str = ""
+    phone: str | None = None
+    role_template: StaffRoleTemplate
+    active_assignments_count: int = 0
+    open_cod_egp: Decimal = Decimal("0.00")
+    last_lat: Decimal | None = None
+    last_lng: Decimal | None = None
+    last_ping_at: datetime | None = None
+
+
+class OrderSlaOut(BaseModel):
+    apt_minutes: int | None = None
+    adt_minutes: int | None = None
+    sla_pick_minutes: int = 10
+    sla_delivery_minutes: int = 30
+    pick_breached: bool = False
+    delivery_breached: bool = False
+    sla_state: SlaState = "on_track"
+
+
+class DispatchBoardOrderOut(_ReadModel):
+    id: UUID
+    order_number: str
+    store_id: UUID
+    status: OrderStatus
+    payment_method: PaymentMethod
+    payable_total_egp: Decimal
+    district: str | None = None
+    street: str | None = None
+    building: str | None = None
+    phone: str | None = None
+    customer_lat: Decimal | None = None
+    customer_lng: Decimal | None = None
+    packed_at: datetime | None = None
+    dispatched_at: datetime | None = None
+    arrived_at_door_at: datetime | None = None
+    delivered_at: datetime | None = None
+    delivery_failed_at: datetime | None = None
+    delivery_failure_reason: str | None = None
+    driver_id: UUID | None = None
+    driver_name: str | None = None
+    driver_phone: str | None = None
+    assignment_id: UUID | None = None
+    assignment_status: AssignmentStatus | None = None
+    last_driver_lat: Decimal | None = None
+    last_driver_lng: Decimal | None = None
+    last_driver_ping_at: datetime | None = None
+    sla: OrderSlaOut
+    created_at: datetime
+
+
+class DispatchBoardOut(BaseModel):
+    store_id: UUID
+    store_name_ar: str
+    store_lat: Decimal
+    store_lng: Decimal
+    sla_pick_minutes: int
+    sla_delivery_minutes: int
+    open_cod_total_egp: Decimal = Decimal("0.00")
+    sla_breach_count: int = 0
+    drivers: list[DispatchDriverOut] = Field(default_factory=list)
+    orders: list[DispatchBoardOrderOut] = Field(default_factory=list)
+
+
+class AssignDriverRequest(_StrictInput):
+    driver_id: UUID
+    dispatch_now: bool = True
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class DriverAssignmentOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    order_id: UUID
+    order_number: str
+    order_status: OrderStatus
+    payment_method: PaymentMethod
+    payable_total_egp: Decimal
+    status: AssignmentStatus
+    assigned_at: datetime
+    en_route_at: datetime | None = None
+    arrived_at_door_at: datetime | None = None
+    completed_at: datetime | None = None
+    otp_expires_at: datetime | None = None
+    otp_attempts: int = 0
+    pod_method: PodMethod | None = None
+    failure_reason: str | None = None
+    district: str | None = None
+    street: str | None = None
+    building: str | None = None
+    floor: str | None = None
+    apartment: str | None = None
+    landmark: str | None = None
+    phone: str | None = None
+    customer_lat: Decimal | None = None
+    customer_lng: Decimal | None = None
+    google_maps_url: str
+    items_count: int = 0
+
+
+class DriverPingCreate(_StrictInput):
+    lat: Decimal = Field(ge=Decimal("-90"), le=Decimal("90"))
+    lng: Decimal = Field(ge=Decimal("-180"), le=Decimal("180"))
+    accuracy_m: Decimal | None = Field(default=None, ge=Decimal("0"))
+    heading_deg: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("360"))
+    speed_mps: Decimal | None = Field(default=None, ge=Decimal("0"))
+
+
+class DriverPingOut(_ReadModel):
+    id: UUID
+    order_id: UUID
+    assignment_id: UUID
+    lat: Decimal
+    lng: Decimal
+    recorded_at: datetime
+    expires_at: datetime
+
+
+class CompleteDeliveryRequest(_StrictInput):
+    pod_method: PodMethod = "otp"
+    otp_code: str | None = Field(default=None, min_length=4, max_length=4)
+    pod_photo_url: str | None = Field(default=None, max_length=600)
+    collected_cod_egp: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=12, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class FailDeliveryRequest(_StrictInput):
+    reason: Literal[
+        "customer_unreachable",
+        "wrong_address",
+        "customer_refused",
+        "cash_unavailable",
+        "damaged_in_transit",
+        "other",
+    ]
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class CodCustodyOut(_ReadModel):
+    id: UUID
+    store_id: UUID
+    order_id: UUID
+    order_number: str
+    assignment_id: UUID | None = None
+    driver_id: UUID
+    driver_name: str = ""
+    expected_cod_egp: Decimal
+    collected_cod_egp: Decimal
+    settled_egp: Decimal
+    shortage_egp: Decimal
+    status: CodStatus
+    collected_at: datetime | None = None
+    settled_at: datetime | None = None
+    notes: str | None = None
+    created_at: datetime
+
+
+class SettleCodRequest(_StrictInput):
+    settled_egp: Decimal = Field(ge=Decimal("0"), max_digits=12, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class CustomerTrackingOut(_ReadModel):
+    order_id: UUID
+    order_number: str
+    order_status: OrderStatus
+    assignment_status: AssignmentStatus | None = None
+    driver_name: str | None = None
+    driver_phone: str | None = None
+    store_lat: Decimal | None = None
+    store_lng: Decimal | None = None
+    customer_lat: Decimal | None = None
+    customer_lng: Decimal | None = None
+    live_tracking_active: bool = False
+    driver_lat: Decimal | None = None
+    driver_lng: Decimal | None = None
+    driver_ping_at: datetime | None = None
+    arrived_at_door_at: datetime | None = None
+    delivered_at: datetime | None = None
+    delivery_failed_at: datetime | None = None
+    delivery_failure_reason: str | None = None
+    otp_expires_at: datetime | None = None
+    otp_attempts: int = 0
+    realtime_channel: str | None = None
+
+
+class CustomerOtpRefreshOut(BaseModel):
+    order_id: UUID
+    otp_code: str
+    expires_at: datetime
+    attempts_remaining: int

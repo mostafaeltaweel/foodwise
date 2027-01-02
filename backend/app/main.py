@@ -125,6 +125,7 @@ from app.schemas import (
     WhatIfSimulationOut,
     WhatIfSimulationRequest,
 )
+from app.routers.logistics import router as logistics_router
 from app.services.barcode import (
     fetch_open_food_facts,
     lookup_barcode_in_db,
@@ -2957,6 +2958,7 @@ def create_app(
                 raise StoreOpsForbiddenError("Missing permission")
             return delete_offer_automation(conn, store_id=store_id, rule_id=rule_id)
 
+    app.include_router(logistics_router)
     return app
 
 

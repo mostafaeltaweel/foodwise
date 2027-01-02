@@ -761,7 +761,8 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
         SELECT
             o.id, o.order_number, o.store_id, o.household_id, o.status, o.payment_method,
             o.gross_sales_egp, o.order_discount_egp, o.customer_delivery_fee_egp,
-            o.payable_total_egp, o.dispatched_at, o.delivered_at, o.driver_name, o.driver_phone,
+            o.payable_total_egp, o.dispatched_at, o.arrived_at_door_at, o.delivered_at,
+            o.delivery_failed_at, o.delivery_failure_reason, o.driver_name, o.driver_phone,
             o.created_at,
             (ois.order_id IS NOT NULL) AS inventory_synced
         FROM public.orders o
@@ -851,7 +852,10 @@ def list_household_orders(conn: Any, household_id: UUID) -> list[OrderOut]:
             customer_delivery_fee_egp=Decimal(str(row["customer_delivery_fee_egp"])).quantize(_QUANT),
             payable_total_egp=Decimal(str(row["payable_total_egp"])).quantize(_QUANT),
             dispatched_at=row.get("dispatched_at"),
+            arrived_at_door_at=row.get("arrived_at_door_at"),
             delivered_at=row.get("delivered_at"),
+            delivery_failed_at=row.get("delivery_failed_at"),
+            delivery_failure_reason=row.get("delivery_failure_reason"),
             driver_name=row.get("driver_name"),
             driver_phone=row.get("driver_phone"),
             created_at=row["created_at"],

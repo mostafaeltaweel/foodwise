@@ -23,6 +23,7 @@ import {
   StoreIcon,
   TrashIcon,
 } from "./components/Icons";
+import { OrderTrackingCard } from "./components/OrderTrackingCard";
 import { useArabicVoiceInput } from "./lib/voiceAndShoppingNlp";
 
 export type StorefrontView = "catalog" | "orders";
@@ -974,6 +975,17 @@ export function StorefrontPanel({
                         .join(" · ")}
                     </p>
                   )}
+
+                  {token &&
+                    householdId &&
+                    (order.status === "out_for_delivery" || order.status === "delivery_failed") && (
+                      <OrderTrackingCard
+                        lang={lang}
+                        token={token}
+                        householdId={householdId}
+                        order={order}
+                      />
+                    )}
 
                   {order.items
                     .filter((item) => item.substitution_status === "proposed")

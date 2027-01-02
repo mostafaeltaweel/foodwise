@@ -36,6 +36,12 @@ import type { StorefrontView } from "./StorefrontPanel";
 
 const AdminPortal = lazy(() => import("./AdminPortal").then((m) => ({ default: m.AdminPortal })));
 const PickerPortal = lazy(() => import("./PickerPortal").then((m) => ({ default: m.PickerPortal })));
+const DispatchPortal = lazy(() =>
+  import("./DispatchPortal").then((m) => ({ default: m.DispatchPortal })),
+);
+const DriverPortal = lazy(() =>
+  import("./DriverPortal").then((m) => ({ default: m.DriverPortal })),
+);
 const MealPlannerPanel = lazy(() =>
   import("./MealPlannerPanel").then((m) => ({ default: m.MealPlannerPanel })),
 );
@@ -4049,11 +4055,13 @@ function InventoryPanel({
   );
 }
 
-type PortalPath = "/" | "/picker" | "/admin";
+type PortalPath = "/" | "/picker" | "/dispatch" | "/driver" | "/admin";
 
 function readPortalPath(): PortalPath {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/picker") return "/picker";
+  if (path === "/dispatch") return "/dispatch";
+  if (path === "/driver") return "/driver";
   if (path === "/admin") return "/admin";
   return "/";
 }
@@ -4787,6 +4795,46 @@ export default function App() {
     );
   }
 
+  if (portalPath === "/dispatch") {
+    return (
+      <Suspense fallback={portalLoadingFallback}>
+        <DispatchPortal
+          lang={lang}
+          token={token}
+          stores={stores}
+          storesState={storesState}
+          backendState={warm}
+          memberships={staffMemberships}
+          onRetryConnection={() => void loadStoresAndBootstrap()}
+          onToggleLang={toggleLang}
+          onNavigate={navigatePortal}
+          onOpenAccount={() => {
+            navigatePortal("/");
+            setTab("account");
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (portalPath === "/driver") {
+    return (
+      <Suspense fallback={portalLoadingFallback}>
+        <DriverPortal
+          lang={lang}
+          token={token}
+          memberships={staffMemberships}
+          onToggleLang={toggleLang}
+          onNavigate={navigatePortal}
+          onOpenAccount={() => {
+            navigatePortal("/");
+            setTab("account");
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (portalPath === "/admin") {
     return (
       <Suspense fallback={portalLoadingFallback}>
@@ -4949,13 +4997,27 @@ export default function App() {
           <span className="font-bold text-ink">
             {lang === "en" ? "Store Staff Access" : "بوابات تشغيل وإدارة المتجر"}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => navigatePortal("/picker")}
               className="min-h-8 rounded-lg bg-safe-soft px-3 font-bold text-safe hover:bg-safe hover:text-white"
             >
-              {lang === "en" ? "Picker Queue" : "التحضير /picker"}
+              {lang === "en" ? "Picker" : "التحضير /picker"}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigatePortal("/dispatch")}
+              className="min-h-8 rounded-lg bg-canvas px-3 font-bold text-ink hover:bg-ink hover:text-white"
+            >
+              {lang === "en" ? "Dispatch" : "التوزيع /dispatch"}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigatePortal("/driver")}
+              className="min-h-8 rounded-lg bg-canvas px-3 font-bold text-ink hover:bg-ink hover:text-white"
+            >
+              {lang === "en" ? "Driver" : "المندوب /driver"}
             </button>
             <button
               type="button"
@@ -5056,6 +5118,20 @@ export default function App() {
                     className="min-h-10 rounded-xl border border-safe/35 bg-safe-soft px-4 text-xs font-bold text-safe hover:bg-safe hover:text-white"
                   >
                     {lang === "en" ? "Picker" : "التحضير"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePortal("/dispatch")}
+                    className="min-h-10 rounded-xl border bg-white px-4 text-xs font-bold text-ink hover:bg-canvas"
+                  >
+                    {lang === "en" ? "Dispatch" : "التوزيع"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePortal("/driver")}
+                    className="min-h-10 rounded-xl border bg-white px-4 text-xs font-bold text-ink hover:bg-canvas"
+                  >
+                    {lang === "en" ? "Driver" : "المندوب"}
                   </button>
                   <button
                     type="button"

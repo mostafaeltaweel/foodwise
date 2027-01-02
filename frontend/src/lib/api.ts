@@ -315,6 +315,7 @@ export type OrderStatus =
   | "packed"
   | "out_for_delivery"
   | "delivered"
+  | "delivery_failed"
   | "cancelled";
 
 export interface StoreFeatureFlags {
@@ -456,7 +457,10 @@ export interface OrderOut {
   customer_delivery_fee_egp: string;
   payable_total_egp: string;
   dispatched_at?: string | null;
+  arrived_at_door_at?: string | null;
   delivered_at?: string | null;
+  delivery_failed_at?: string | null;
+  delivery_failure_reason?: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
   created_at: string;
@@ -854,7 +858,10 @@ export interface PickerOrder {
   picking_started_at: string | null;
   packed_at: string | null;
   dispatched_at?: string | null;
+  arrived_at_door_at?: string | null;
   delivered_at?: string | null;
+  delivery_failed_at?: string | null;
+  delivery_failure_reason?: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
   created_at: string;
@@ -1320,6 +1327,8 @@ export interface StoreSettings {
   store_is_open: boolean;
   monthly_fixed_overhead_egp: string;
   sla_pick_minutes: number;
+  sla_delivery_minutes?: number;
+  default_driver_trip_cost_egp?: string;
   reservation_ttl_minutes: number;
   near_expiry_days: number;
   feature_flags: StoreFeatureFlags;
@@ -2392,4 +2401,277 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) },
       token,
     ),
+  dispatchBoard: (storeId: string, token: string) =>
+    request<DispatchBoard>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/board`,
+      {},
+      token,
+    ),
+  dispatchDrivers: (storeId: string, token: string) =>
+    request<DispatchDriver[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/drivers`,
+      {},
+      token,
+    ),
+  assignDriver: (
+    storeId: string,
+    orderId: string,
+    payload: { driver_id: string; dispatch_now: boolean; notes?: string | null },
+    token: string,
+  ) =>
+    request<{ assignment_id: string; order_id: string; status: string; order_status: string; driver_name: string }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/orders/${encodeURIComponent(orderId)}/assign`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  dispatchCodCustody: (storeId: string, token: string, status?: CodStatus | "") => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    return request<CodCustodyEntry[]>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/cod-custody${qs}`,
+      {},
+      token,
+    );
+  },
+  settleCodCustody: (
+    storeId: string,
+    custodyId: string,
+    payload: { settled_egp: string; notes?: string | null },
+    token: string,
+  ) =>
+    request<CodCustodyEntry>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/cod-custody/${encodeURIComponent(custodyId)}/settle`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  purgeLocationPings: (storeId: string, token: string) =>
+    request<{ deleted: number }>(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/dispatch/pings/purge`,
+      { method: "POST" },
+      token,
+    ),
+  driverAssignments: (token: string) =>
+    request<DriverAssignment[]>("/api/v1/driver/assignments", {}, token),
+  driverStartRoute: (assignmentId: string, token: string) =>
+    request<{ assignment_id: string; status: string; order_status: string }>(
+      `/api/v1/driver/assignments/${encodeURIComponent(assignmentId)}/start`,
+      { method: "POST" },
+      token,
+    ),
+  driverPing: (
+    assignmentId: string,
+    payload: { lat: number; lng: number; accuracy_m?: number; heading_deg?: number; speed_mps?: number },
+    token: string,
+  ) =>
+    request<{ id: string; order_id: string; assignment_id: string; lat: string; lng: string; recorded_at: string }>(
+      `/api/v1/driver/assignments/${encodeURIComponent(assignmentId)}/ping`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  driverMarkArrived: (assignmentId: string, token: string) =>
+    request<{ assignment_id: string; order_id: string; status: string; otp_expires_at: string }>(
+      `/api/v1/driver/assignments/${encodeURIComponent(assignmentId)}/arrived`,
+      { method: "POST" },
+      token,
+    ),
+  driverCompleteDelivery: (
+    assignmentId: string,
+    payload: {
+      pod_method: PodMethod;
+      otp_code?: string | null;
+      pod_photo_url?: string | null;
+      collected_cod_egp?: string | null;
+      notes?: string | null;
+    },
+    token: string,
+  ) =>
+    request<{ assignment_id: string; order_id: string; status: string }>(
+      `/api/v1/driver/assignments/${encodeURIComponent(assignmentId)}/complete`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  driverFailDelivery: (
+    assignmentId: string,
+    payload: { reason: DeliveryFailureReason; notes?: string | null },
+    token: string,
+  ) =>
+    request<{ assignment_id: string; order_id: string; status: string }>(
+      `/api/v1/driver/assignments/${encodeURIComponent(assignmentId)}/fail`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  customerOrderTracking: (householdId: string, orderId: string, token: string) =>
+    request<CustomerTracking>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/tracking`,
+      {},
+      token,
+    ),
+  refreshCustomerOtp: (householdId: string, orderId: string, token: string) =>
+    request<CustomerOtpRefresh>(
+      `/api/v1/households/${encodeURIComponent(householdId)}/orders/${encodeURIComponent(orderId)}/otp/refresh`,
+      { method: "POST" },
+      token,
+    ),
 };
+
+export type AssignmentStatus =
+  | "assigned"
+  | "en_route"
+  | "arrived_at_door"
+  | "delivered"
+  | "delivery_failed"
+  | "reassigned";
+export type PodMethod = "otp" | "photo_doorstep" | "photo_doorman";
+export type CodStatus = "pending_collection" | "collected_by_driver" | "settled" | "shortage_open";
+export type DeliveryFailureReason =
+  | "customer_unreachable"
+  | "wrong_address"
+  | "customer_refused"
+  | "cash_unavailable"
+  | "damaged_in_transit"
+  | "other";
+
+export interface DispatchDriver {
+  user_id: string;
+  full_name: string;
+  phone: string | null;
+  role_template: StaffRoleTemplate;
+  active_assignments_count: number;
+  open_cod_egp: string;
+  last_lat: string | null;
+  last_lng: string | null;
+  last_ping_at: string | null;
+}
+
+export interface OrderSla {
+  apt_minutes: number | null;
+  adt_minutes: number | null;
+  sla_pick_minutes: number;
+  sla_delivery_minutes: number;
+  pick_breached: boolean;
+  delivery_breached: boolean;
+  sla_state: "on_track" | "warning" | "breached" | "completed";
+}
+
+export interface DispatchBoardOrder {
+  id: string;
+  order_number: string;
+  store_id: string;
+  status: OrderStatus;
+  payment_method: PaymentMethod;
+  payable_total_egp: string;
+  district: string | null;
+  street: string | null;
+  building: string | null;
+  phone: string | null;
+  customer_lat: string | null;
+  customer_lng: string | null;
+  packed_at: string | null;
+  dispatched_at: string | null;
+  arrived_at_door_at: string | null;
+  delivered_at: string | null;
+  delivery_failed_at: string | null;
+  delivery_failure_reason: string | null;
+  driver_id: string | null;
+  driver_name: string | null;
+  driver_phone: string | null;
+  assignment_id: string | null;
+  assignment_status: AssignmentStatus | null;
+  last_driver_lat: string | null;
+  last_driver_lng: string | null;
+  last_driver_ping_at: string | null;
+  sla: OrderSla;
+  created_at: string;
+}
+
+export interface DispatchBoard {
+  store_id: string;
+  store_name_ar: string;
+  store_lat: string;
+  store_lng: string;
+  sla_pick_minutes: number;
+  sla_delivery_minutes: number;
+  open_cod_total_egp: string;
+  sla_breach_count: number;
+  drivers: DispatchDriver[];
+  orders: DispatchBoardOrder[];
+}
+
+export interface DriverAssignment {
+  id: string;
+  store_id: string;
+  order_id: string;
+  order_number: string;
+  order_status: OrderStatus;
+  payment_method: PaymentMethod;
+  payable_total_egp: string;
+  status: AssignmentStatus;
+  assigned_at: string;
+  en_route_at: string | null;
+  arrived_at_door_at: string | null;
+  completed_at: string | null;
+  otp_expires_at: string | null;
+  otp_attempts: number;
+  pod_method: PodMethod | null;
+  failure_reason: string | null;
+  district: string | null;
+  street: string | null;
+  building: string | null;
+  floor: string | null;
+  apartment: string | null;
+  landmark: string | null;
+  phone: string | null;
+  customer_lat: string | null;
+  customer_lng: string | null;
+  google_maps_url: string;
+  items_count: number;
+}
+
+export interface CodCustodyEntry {
+  id: string;
+  store_id: string;
+  order_id: string;
+  order_number: string;
+  assignment_id: string | null;
+  driver_id: string;
+  driver_name: string;
+  expected_cod_egp: string;
+  collected_cod_egp: string;
+  settled_egp: string;
+  shortage_egp: string;
+  status: CodStatus;
+  collected_at: string | null;
+  settled_at: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface CustomerTracking {
+  order_id: string;
+  order_number: string;
+  order_status: OrderStatus;
+  assignment_status: AssignmentStatus | null;
+  driver_name: string | null;
+  driver_phone: string | null;
+  store_lat: string | null;
+  store_lng: string | null;
+  customer_lat: string | null;
+  customer_lng: string | null;
+  live_tracking_active: boolean;
+  driver_lat: string | null;
+  driver_lng: string | null;
+  driver_ping_at: string | null;
+  arrived_at_door_at: string | null;
+  delivered_at: string | null;
+  delivery_failed_at: string | null;
+  delivery_failure_reason: string | null;
+  otp_expires_at: string | null;
+  otp_attempts: number;
+  realtime_channel: string | null;
+}
+
+export interface CustomerOtpRefresh {
+  order_id: string;
+  otp_code: string;
+  expires_at: string;
+  attempts_remaining: number;
+}

@@ -53,7 +53,7 @@ interface AdminPortalProps {
   onRetryConnection: () => void;
   onBootstrapCompleted: (membership: StaffMembership) => void;
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/admin") => void;
+  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/admin") => void;
   onOpenAccount: () => void;
 }
 
@@ -347,6 +347,20 @@ export function AdminPortal({
               className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
             >
               {isEn ? "Picker Queue" : "بوابة التحضير"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/dispatch")}
+              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+            >
+              {isEn ? "Dispatch" : "برج التوزيع"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/driver")}
+              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+            >
+              {isEn ? "Driver" : "المندوب"}
             </button>
             <button
               type="button"
