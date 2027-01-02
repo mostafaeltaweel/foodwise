@@ -14,7 +14,7 @@ import {
   type WasteReason,
 } from "./lib/api";
 import { pickLocalized, type Lang } from "./lib/i18n";
-import { getAllowedPortals } from "./lib/rbac";
+import { StaffPortalNavBar } from "./components/StaffPortalNavBar";
 import {
   BarcodeScanIcon,
   CheckCircleIcon,
@@ -49,6 +49,33 @@ const STATUS_FILTERS: Array<{ value: "" | OrderStatus; ar: string; en: string }>
   { value: "delivered", ar: "تم التسليم", en: "Delivered" },
 ];
 
+const STATUS_LABELS: Record<string, { ar: string; en: string }> = {
+  pending: { ar: "بانتظار التأكيد", en: "Pending" },
+  confirmed: { ar: "مؤكد", en: "Confirmed" },
+  picking: { ar: "قيد التحضير", en: "Picking" },
+  packed: { ar: "تم التغليف", en: "Packed" },
+  out_for_delivery: { ar: "خرج للتوصيل", en: "Out for delivery" },
+  delivered: { ar: "تم التسليم", en: "Delivered" },
+  delivery_failed: { ar: "تعذّر التسليم", en: "Failed" },
+  cancelled: { ar: "ملغي", en: "Cancelled" },
+};
+
+const SUB_LABELS: Record<string, { ar: string; en: string }> = {
+  proposed: { ar: "بانتظار موافقة العميل", en: "Proposed" },
+  approved: { ar: "موافق عليه", en: "Approved" },
+  rejected: { ar: "مرفوض", en: "Rejected" },
+  replaced: { ar: "تم الاستبدال", en: "Replaced" },
+};
+
+const ROLE_LABELS: Record<string, { ar: string; en: string }> = {
+  store_admin: { ar: "مدير متجر", en: "Store Admin" },
+  picker_packer: { ar: "محضّر طلبات", en: "Picker" },
+  dispatch_manager: { ar: "مدير توزيع", en: "Dispatch" },
+  delivery_driver: { ar: "مندوب", en: "Driver" },
+  catalog_pricing_manager: { ar: "تسعير وكتالوج", en: "Catalog" },
+  cashier: { ar: "كاشير", en: "Cashier" },
+};
+
 const WASTE_REASONS: Array<{ value: WasteReason; ar: string; en: string }> = [
   { value: "expired", ar: "منتهي الصلاحية", en: "Expired" },
   { value: "damaged_shelf", ar: "تالف على الرف", en: "Damaged on shelf" },
@@ -75,7 +102,6 @@ export function PickerPortal({
       m.is_active &&
       ["picker_packer", "store_admin", "dispatch_manager"].includes(m.role_template),
   );
-  const portals = getAllowedPortals(memberships);
   const [selectedStoreId, setSelectedStoreId] = useState<string>(
     allowedMemberships[0]?.store_id ?? stores[0]?.id ?? "",
   );
@@ -518,49 +544,6 @@ export function PickerPortal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate("/")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Store" : "العميل"}
-            </button>
-            {portals.admin && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/admin")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                BI&Admin
-              </button>
-            )}
-            {portals.dispatch && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/dispatch")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                Dispatch
-              </button>
-            )}
-            {portals.driver && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/driver")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                Driver & OTP
-              </button>
-            )}
-            {portals.pos && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/pos")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                POS
-              </button>
-            )}
-            <button
-              type="button"
               onClick={onToggleLang}
               className="min-h-10 rounded-xl border border-white/30 bg-white/15 px-3.5 text-xs font-extrabold text-white hover:bg-white/25"
             >
@@ -569,6 +552,13 @@ export function PickerPortal({
           </div>
         </div>
       </header>
+
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/picker"
+        memberships={memberships}
+        onNavigate={onNavigate}
+      />
 
       {/* Auth / Role Gates */}
       {!token ? (
@@ -668,7 +658,11 @@ export function PickerPortal({
                   </select>
                 )}
                 <span className="rounded-full bg-safe-soft px-3 py-1 text-xs font-bold text-safe">
-                  {activeMembership.role_template}
+                  {ROLE_LABELS[activeMembership.role_template]
+                    ? isEn
+                      ? ROLE_LABELS[activeMembership.role_template].en
+                      : ROLE_LABELS[activeMembership.role_template].ar
+                    : activeMembership.role_template}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -695,21 +689,42 @@ export function PickerPortal({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap">
-              {STATUS_FILTERS.map((st) => (
-                <button
-                  key={st.value || "all"}
-                  type="button"
-                  onClick={() => setStatusFilter(st.value)}
-                  className={`rounded-full border px-4 py-1.5 text-xs font-bold ${
-                    statusFilter === st.value
-                      ? "border-brand bg-brand text-white"
-                      : "bg-white text-ink hover:border-brand"
-                  }`}
-                >
-                  {isEn ? st.en : st.ar}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              {STATUS_FILTERS.map((st) => {
+                const count =
+                  st.value === ""
+                    ? statusFilter === ""
+                      ? orders.length
+                      : null
+                    : statusFilter === ""
+                      ? orders.filter((o) => o.status === st.value).length
+                      : statusFilter === st.value
+                        ? orders.length
+                        : null;
+                return (
+                  <button
+                    key={st.value || "all"}
+                    type="button"
+                    onClick={() => setStatusFilter(st.value)}
+                    className={`rounded-full border px-3.5 py-1.5 text-xs font-bold ${
+                      statusFilter === st.value
+                        ? "border-brand bg-brand text-white"
+                        : "bg-white text-ink hover:border-brand"
+                    }`}
+                  >
+                    {isEn ? st.en : st.ar}
+                    {count !== null && (
+                      <span
+                        className={`ms-1.5 rounded-full px-1.5 py-0.5 text-[10px] ${
+                          statusFilter === st.value ? "bg-white/25 text-white" : "bg-canvas text-muted"
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </section>
 
@@ -773,10 +788,16 @@ export function PickerPortal({
                             {order.order_number}
                           </span>
                           <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-bold text-brand">
-                            {order.status}
+                            {STATUS_LABELS[order.status]
+                              ? isEn
+                                ? STATUS_LABELS[order.status].en
+                                : STATUS_LABELS[order.status].ar
+                              : order.status}
                           </span>
                           <span className="rounded-full border bg-canvas px-2.5 py-0.5 text-xs font-semibold text-muted">
-                            {order.payment_method.toUpperCase()}
+                            {order.payment_method === "cod"
+                              ? isEn ? "COD" : "عند الاستلام"
+                              : order.payment_method.toUpperCase()}
                           </span>
                         </div>
                         <p className="text-xs text-muted">
@@ -784,8 +805,8 @@ export function PickerPortal({
                           {order.phone ? ` · ${order.phone}` : ""}
                         </p>
                       </div>
-                      <div className="text-end">
-                        <strong className="block text-base font-extrabold text-brand">
+                      <div className="shrink-0 text-end">
+                        <strong className="block whitespace-nowrap text-base font-extrabold text-brand">
                           {order.payable_total_egp} {isEn ? "EGP" : "ج.م"}
                         </strong>
                         {order.status === "pending" && (
@@ -939,13 +960,22 @@ export function PickerPortal({
                                   </span>
                                   {item.substitution_status !== "none" && (
                                     <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-bold text-brand">
-                                      {item.substitution_status}
+                                      {SUB_LABELS[item.substitution_status]
+                                        ? isEn
+                                          ? SUB_LABELS[item.substitution_status].en
+                                          : SUB_LABELS[item.substitution_status].ar
+                                        : item.substitution_status}
                                     </span>
                                   )}
                                 </div>
-                                <p className="font-mono text-[11px] text-muted">
-                                  Barcode: {item.barcode || "—"} · {item.unit_price_egp}{" "}
-                                  {isEn ? "EGP" : "ج.م"}
+                                <p className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
+                                  <span dir="ltr" className="font-mono">
+                                    Barcode: {item.barcode || "—"}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="whitespace-nowrap font-bold text-ink">
+                                    {item.unit_price_egp} {isEn ? "EGP" : "ج.م"}
+                                  </span>
                                 </p>
                               </div>
                               {order.status === "picking" && !isReplaced && !isDone && (

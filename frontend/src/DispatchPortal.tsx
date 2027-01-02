@@ -10,7 +10,7 @@ import {
 } from "./lib/api";
 import { downloadExcelCsv } from "./lib/csvExport";
 import type { Lang } from "./lib/i18n";
-import { getAllowedPortals } from "./lib/rbac";
+import { StaffPortalNavBar } from "./components/StaffPortalNavBar";
 import { LiveTrackingMap, type MapMarkerPoint } from "./components/LiveTrackingMap";
 import { LockIcon, ShieldCheckIcon, StoreIcon } from "./components/Icons";
 
@@ -61,7 +61,6 @@ export function DispatchPortal({
         m.role_template === "dispatch_manager" ||
         m.effective_permissions.can_settle_cash),
   );
-  const portals = getAllowedPortals(memberships);
   const [selectedStoreId, setSelectedStoreId] = useState<string>(
     allowed[0]?.store_id ?? stores[0]?.id ?? "",
   );
@@ -232,26 +231,6 @@ export function DispatchPortal({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { p: "/", show: true, label: isEn ? "Store" : "العميل" },
-                { p: "/picker", show: portals.picker, label: "Picker" },
-                { p: "/driver", show: portals.driver, label: "Driver & OTP" },
-                { p: "/pos", show: portals.pos, label: "POS" },
-                { p: "/admin", show: portals.admin, label: "BI&Admin" },
-              ] as const
-            )
-              .filter((btn) => btn.show)
-              .map((btn) => (
-                <button
-                  key={btn.p}
-                  type="button"
-                  onClick={() => onNavigate(btn.p)}
-                  className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20"
-                >
-                  {btn.label}
-                </button>
-              ))}
             <button
               type="button"
               onClick={onToggleLang}
@@ -262,6 +241,13 @@ export function DispatchPortal({
           </div>
         </div>
       </header>
+
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/dispatch"
+        memberships={memberships}
+        onNavigate={onNavigate}
+      />
 
       {notice && (
         <div

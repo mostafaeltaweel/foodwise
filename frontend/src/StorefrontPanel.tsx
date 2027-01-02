@@ -12,7 +12,66 @@ import {
   type StorefrontOffer,
   type StoreOfferPromo,
 } from "./lib/api";
-import { COPY, pickLocalized, type Lang } from "./lib/i18n";
+import { COPY, getUnitLabel, pickLocalized, type Lang } from "./lib/i18n";
+
+const CATEGORY_LABELS: Record<string, { ar: string; en: string }> = {
+  "beverages-and-beverages-preparations": { ar: "مشروبات وعصائر", en: "Beverages" },
+  beverages: { ar: "مشروبات", en: "Beverages" },
+  "plant-based-foods-and-beverages": { ar: "منتجات نباتية", en: "Plant-Based" },
+  "plant-based-foods": { ar: "منتجات نباتية", en: "Plant-Based" },
+  dairies: { ar: "ألبان وأجبان", en: "Dairy" },
+  dairy: { ar: "ألبان وأجبان", en: "Dairy" },
+  "fermented-foods": { ar: "ألبان ومخمرّات", en: "Fermented & Dairy" },
+  "fermented-milk-products": { ar: "زبادي وألبان", en: "Yogurt & Milk" },
+  snacks: { ar: "سناكس وتسالي", en: "Snacks" },
+  "sweet-snacks": { ar: "حلويات وسناكس", en: "Sweet Snacks" },
+  "salty-snacks": { ar: "مقرمشات وموالح", en: "Salty Snacks" },
+  "cereals-and-potatoes": { ar: "حبوب ونشويات", en: "Cereals & Staples" },
+  "breakfast-cereals": { ar: "حبوب الإفطار", en: "Breakfast Cereals" },
+  breads: { ar: "مخبوزات", en: "Bakery" },
+  bakery: { ar: "مخبوزات", en: "Bakery" },
+  meats: { ar: "لحوم ودواجن", en: "Meat & Poultry" },
+  "seafood": { ar: "أسماك ومأكولات بحرية", en: "Seafood" },
+  produce: { ar: "خضار وفواكه", en: "Produce" },
+  "fruits-and-vegetables-based-foods": { ar: "خضار وفواكه", en: "Fruits & Veg" },
+  "oils-and-fats": { ar: "زيوت وسمن", en: "Oils & Fats" },
+  condiments: { ar: "توابل وصوصات", en: "Condiments" },
+  sauces: { ar: "صوصات", en: "Sauces" },
+  spices: { ar: "توابل وبهارات", en: "Spices" },
+  pantry: { ar: "بقالة جافة", en: "Pantry" },
+  groceries: { ar: "بقالة", en: "Groceries" },
+  waters: { ar: "مياه معدنية", en: "Water" },
+  water: { ar: "مياه معدنية", en: "Water" },
+  juices: { ar: "عصائر", en: "Juices" },
+  "sweetened-beverages": { ar: "مشروبات غازية وعصائر", en: "Soft Drinks" },
+  "canned-foods": { ar: "معلبات", en: "Canned Goods" },
+  "frozen-foods": { ar: "مجمدات", en: "Frozen" },
+  uncategorized: { ar: "أصناف متنوعة", en: "Other" },
+  other: { ar: "أصناف متنوعة", en: "Other" },
+};
+
+function formatStoreCategory(slug: string, lang: Lang): string {
+  const key = slug.trim().toLowerCase();
+  const known = CATEGORY_LABELS[key];
+  if (known) return lang === "en" ? known.en : known.ar;
+  const cleaned = key.replace(/^en:/, "").replace(/[-_]+/g, " ").trim();
+  if (!cleaned) return lang === "en" ? "Other" : "أخرى";
+  return cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatPct(value: string): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return value;
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+}
+
+function formatPackSize(value: string | null | undefined, unit: string | null | undefined, lang: Lang): string | null {
+  if (!value) return null;
+  const n = Number(value);
+  const cleanNum = Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)))) : value;
+  if (!unit) return cleanNum;
+  return `${cleanNum} ${getUnitLabel(unit as Parameters<typeof getUnitLabel>[0], lang)}`;
+}
 import {
   CheckCircleIcon,
   CloseIcon,
@@ -539,9 +598,9 @@ export function StorefrontPanel({
                     {pickLocalized(lang, off.title_ar ?? "", off.title_en) ||
                       (lang === "ar" ? "عرض خاص" : "Special Offer")}
                   </strong>
-                  <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-extrabold text-brand">
+                  <span dir="ltr" className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-extrabold text-brand">
                     {off.discount_type === "percent"
-                      ? `-${off.discount_value}%`
+                      ? `-${formatPct(off.discount_value)}%`
                       : `-${off.discount_value} ${t.egp}`}
                   </span>
                 </div>
@@ -674,7 +733,7 @@ export function StorefrontPanel({
             )}
 
             {categories.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap">
+              <div className="flex flex-wrap items-center gap-2 pb-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -699,7 +758,7 @@ export function StorefrontPanel({
                       activeCategory === cat ? "border-brand bg-brand text-white" : "bg-white text-ink hover:border-brand"
                     }`}
                   >
-                    {cat}
+                    {formatStoreCategory(cat, lang)}
                   </button>
                 ))}
               </div>
@@ -787,17 +846,22 @@ export function StorefrontPanel({
                         <StoreIcon className="h-10 w-10 text-muted/40" />
                       )}
                       {hasMarkdown && (
-                        <span className="absolute top-2.5 right-2.5 rounded-full bg-danger px-2.5 py-0.5 text-[11px] font-bold text-white">
-                          -{offer.markdown_pct}%
+                        <span dir="ltr" className="absolute top-2.5 right-2.5 rounded-full bg-danger px-2.5 py-0.5 text-[11px] font-bold text-white">
+                          -{formatPct(offer.markdown_pct)}%
                         </span>
                       )}
                     </div>
                     <div className="flex flex-1 flex-col justify-between gap-3 border-t bg-canvas/35 p-3.5 sm:p-4">
                       <div className="space-y-1">
                         <h3 className="line-clamp-2 text-xs font-extrabold text-ink sm:text-sm">{name}</h3>
-                        {offer.product.brand && (
-                          <p className="truncate text-[11px] font-medium text-muted">{offer.product.brand}</p>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-muted">
+                          {offer.product.brand && <span className="truncate">{offer.product.brand}</span>}
+                          {formatPackSize(offer.product.pack_size_value, offer.product.pack_size_unit, lang) && (
+                            <span className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-bold text-ink border border-ink/10">
+                              {formatPackSize(offer.product.pack_size_value, offer.product.pack_size_unit, lang)}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-baseline justify-between gap-1.5">

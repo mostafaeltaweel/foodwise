@@ -9,7 +9,7 @@ import {
   type StaffMembership,
 } from "./lib/api";
 import type { Lang } from "./lib/i18n";
-import { getAllowedPortals } from "./lib/rbac";
+import { StaffPortalNavBar } from "./components/StaffPortalNavBar";
 import { uploadPodPhoto } from "./lib/mediaUpload";
 import { supabase } from "./lib/supabase";
 import { LockIcon, ShieldCheckIcon } from "./components/Icons";
@@ -46,7 +46,6 @@ export function DriverPortal({
       m.is_active &&
       ["delivery_driver", "dispatch_manager", "store_admin"].includes(m.role_template),
   );
-  const portals = getAllowedPortals(memberships);
 
   const [assignments, setAssignments] = useState<DriverAssignment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -305,35 +304,19 @@ export function DriverPortal({
             )}
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <button type="button" onClick={() => onNavigate("/")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-              {isEn ? "Store" : "العميل"}
-            </button>
-            {portals.picker && (
-              <button type="button" onClick={() => onNavigate("/picker")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-                Picker
-              </button>
-            )}
-            {portals.dispatch && (
-              <button type="button" onClick={() => onNavigate("/dispatch")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-                Dispatch
-              </button>
-            )}
-            {portals.pos && (
-              <button type="button" onClick={() => onNavigate("/pos")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-                POS
-              </button>
-            )}
-            {portals.admin && (
-              <button type="button" onClick={() => onNavigate("/admin")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-                BI&Admin
-              </button>
-            )}
             <button type="button" onClick={onToggleLang} className="min-h-9 rounded-xl border border-white/30 bg-white/15 px-3 text-xs font-extrabold">
               {isEn ? "AR" : "EN"}
             </button>
           </div>
         </div>
       </header>
+
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/driver"
+        memberships={memberships}
+        onNavigate={onNavigate}
+      />
 
       {notice && (
         <div

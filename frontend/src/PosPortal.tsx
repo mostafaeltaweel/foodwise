@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 import {
   api,
   ApiError,
+  type CanonicalUnit,
   type PosCatalogItem,
   type PosPaymentMethod,
   type PosSale,
@@ -10,10 +12,17 @@ import {
   type PublicStore,
   type StaffMembership,
 } from "./lib/api";
-import type { Lang } from "./lib/i18n";
+import { getUnitLabel, type Lang } from "./lib/i18n";
 import { downloadExcelCsv } from "./lib/csvExport";
-import { getAllowedPortals } from "./lib/rbac";
-import { LockIcon, SearchIcon, ShoppingBagIcon, StoreIcon } from "./components/Icons";
+import { StaffPortalNavBar, type PortalPath } from "./components/StaffPortalNavBar";
+import {
+  BarcodeScanIcon,
+  CloseIcon,
+  LockIcon,
+  SearchIcon,
+  ShoppingBagIcon,
+  StoreIcon,
+} from "./components/Icons";
 
 interface PosPortalProps {
   lang: Lang;
@@ -21,7 +30,7 @@ interface PosPortalProps {
   stores: PublicStore[];
   memberships: StaffMembership[];
   onToggleLang: () => void;
-  onNavigate: (path: "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin") => void;
+  onNavigate: (path: PortalPath) => void;
   onOpenAccount: () => void;
 }
 
@@ -68,6 +77,34 @@ function fmtMoney(n: number): string {
   return n.toFixed(2);
 }
 
+function fmtPack(item: PosCatalogItem, lang: Lang): string | null {
+  if (!item.package_quantity) return null;
+  const n = Number(item.package_quantity);
+  const numStr = Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)))) : item.package_quantity;
+  if (!item.package_unit) return numStr;
+  return `${numStr} ${getUnitLabel(item.package_unit as CanonicalUnit, lang)}`;
+}
+
+function playScanBeep(ok: boolean) {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = ok ? "sine" : "sawtooth";
+    osc.frequency.value = ok ? 880 : 220;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (ok ? 0.09 : 0.22));
+    osc.onended = () => void ctx.close().catch(() => undefined);
+  } catch {
+    // audio feedback is best-effort
+  }
+}
+
 export function PosPortal({
   lang,
   token,
@@ -93,13 +130,19 @@ export function PosPortal({
     activeMembership?.role_template === "store_admin" ||
       activeMembership?.effective_permissions?.can_operate_pos,
   );
-  const portals = getAllowedPortals(memberships);
   const storeName = useMemo(() => {
     const s = stores.find((st) => st.id === selectedStoreId);
     return (isEn ? s?.name_en || s?.name_ar : s?.name_ar) || "FoodWise POS";
   }, [stores, selectedStoreId, isEn]);
 
+  const [loadingCore, setLoadingCore] = useState(true);
   const [view, setView] = useState<"register" | "sales" | "shifts">("register");
+  const [scanMode, setScanMode] = useState<"scan_to_cart" | "price_check">("scan_to_cart");
+  const [lastScanned, setLastScanned] = useState<{ item: PosCatalogItem; mode: "added" | "checked"; ts: number } | null>(null);
+  const [showQuickItems, setShowQuickItems] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+
   const [notice, setNotice] = useState<{ tone: "ok" | "danger" | "warn"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -118,6 +161,7 @@ export function PosPortal({
 
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<PosCatalogItem[]>([]);
+  const [quickCatalog, setQuickCatalog] = useState<PosCatalogItem[]>([]);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [heldCarts, setHeldCarts] = useState<HeldCart[]>(() => loadHeldCarts());
   const [orderDiscount, setOrderDiscount] = useState("0.00");
@@ -139,10 +183,15 @@ export function PosPortal({
   const [returnReason, setReturnReason] = useState("");
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const scannerRef = useRef<Html5QrcodeInstance | null>(null);
   const scanBufRef = useRef<{ buf: string; lastTs: number }>({ buf: "", lastTs: 0 });
+  const scannerRegionId = "fw-pos-barcode-reader";
 
   const loadCore = useCallback(async () => {
-    if (!token || !selectedStoreId || !canOperate) return;
+    if (!token || !selectedStoreId || !canOperate) {
+      setLoadingCore(false);
+      return;
+    }
     try {
       const [sh, cat] = await Promise.all([
         api.posActiveShift(selectedStoreId, token),
@@ -150,32 +199,40 @@ export function PosPortal({
       ]);
       setActiveShift(sh);
       setCatalog(cat);
+      setQuickCatalog(cat);
     } catch (err) {
-      setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Failed to load POS" });
+      setNotice({
+        tone: "danger",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : isEn
+              ? "Failed to load POS"
+              : "تعذّر تحميل بيانات الكاشير",
+      });
+    } finally {
+      setLoadingCore(false);
     }
-  }, [token, selectedStoreId, canOperate]);
+  }, [token, selectedStoreId, canOperate, isEn]);
 
   useEffect(() => {
+    setLoadingCore(true);
     void loadCore();
   }, [loadCore]);
 
-  const loadCatalog = useCallback(
-    async (q: string) => {
-      if (!token || !selectedStoreId || !canOperate) return;
-      try {
-        const list = await api.posCatalog(selectedStoreId, token, { q: q.trim() || undefined, limit: 60 });
-        setCatalog(list);
-      } catch {
-        // silent search failure
-      }
-    },
-    [token, selectedStoreId, canOperate],
-  );
-
   useEffect(() => {
-    const t = window.setTimeout(() => void loadCatalog(query), 200);
+    if (!token || !selectedStoreId || !canOperate || !query.trim()) {
+      if (!query.trim()) setCatalog(quickCatalog);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      void api
+        .posCatalog(selectedStoreId, token, { q: query.trim(), limit: 20 })
+        .then(setCatalog)
+        .catch(() => undefined);
+    }, 180);
     return () => window.clearTimeout(t);
-  }, [query, loadCatalog]);
+  }, [query, token, selectedStoreId, canOperate, quickCatalog]);
 
   const loadSales = useCallback(
     async (q?: string) => {
@@ -204,14 +261,18 @@ export function PosPortal({
   }, [view, loadSales, loadShifts, salesQuery]);
 
   const addToCart = useCallback(
-    (item: PosCatalogItem) => {
+    (item: PosCatalogItem, fromScan = false) => {
       if (item.sellable_qty <= 0) {
+        if (fromScan) playScanBeep(false);
+        setLastScanned({ item, mode: "checked", ts: Date.now() });
         setNotice({
           tone: "warn",
           text: isEn ? `Out of stock: ${item.name_en || item.name_ar}` : `نفذ المخزون: ${item.name_ar}`,
         });
         return;
       }
+      if (fromScan) playScanBeep(true);
+      setLastScanned({ item, mode: "added", ts: Date.now() });
       setCart((prev) => {
         const idx = prev.findIndex((c) => c.item.store_offer_id === item.store_offer_id);
         if (idx >= 0) {
@@ -226,28 +287,39 @@ export function PosPortal({
     [isEn],
   );
 
+  const selectItem = useCallback(
+    (item: PosCatalogItem, fromScan = false) => {
+      if (scanMode === "price_check") {
+        playScanBeep(true);
+        setLastScanned({ item, mode: "checked", ts: Date.now() });
+        return;
+      }
+      addToCart(item, fromScan);
+    },
+    [scanMode, addToCart],
+  );
+
   const handleBarcodeHit = useCallback(
     async (code: string) => {
       if (!token || !selectedStoreId || !code.trim()) return;
       try {
         const hits = await api.posCatalog(selectedStoreId, token, { barcode: code.trim(), limit: 5 });
         if (hits[0]) {
-          addToCart(hits[0]);
-          setNotice({
-            tone: "ok",
-            text: isEn ? `Added: ${hits[0].name_en || hits[0].name_ar}` : `تمت إضافة: ${hits[0].name_ar}`,
-          });
+          selectItem(hits[0], true);
+          setNotice(null);
         } else {
+          playScanBeep(false);
           setNotice({
             tone: "warn",
             text: isEn ? `Barcode not found: ${code}` : `لم يتم العثور على باركود: ${code}`,
           });
         }
       } catch (err) {
+        playScanBeep(false);
         setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Scan error" });
       }
     },
-    [token, selectedStoreId, addToCart, isEn],
+    [token, selectedStoreId, selectItem, isEn],
   );
 
   // Global USB / Bluetooth HID Barcode Scanner listener
@@ -256,7 +328,7 @@ export function PosPortal({
       const target = e.target as HTMLElement | null;
       const isInput =
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
-      if (isInput || showCloseModal || showMoveModal || returnTarget || receiptSale) return;
+      if (isInput || showCloseModal || showMoveModal || returnTarget || receiptSale || showScanner) return;
       const now = Date.now();
       if (e.key === "Enter") {
         const code = scanBufRef.current.buf;
@@ -278,7 +350,59 @@ export function PosPortal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleBarcodeHit, showCloseModal, showMoveModal, returnTarget, receiptSale]);
+  }, [handleBarcodeHit, showCloseModal, showMoveModal, returnTarget, receiptSale, showScanner]);
+
+  // Camera barcode scanner modal (safe single-key facingMode config)
+  useEffect(() => {
+    if (!showScanner) return;
+    let cancelled = false;
+    setScanError(null);
+    void (async () => {
+      try {
+        const { Html5Qrcode } = await import("html5-qrcode");
+        if (cancelled) return;
+        const instance = new Html5Qrcode(scannerRegionId);
+        scannerRef.current = instance;
+        await instance.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 250, height: 140 } },
+          (decodedText) => {
+            void instance.stop().catch(() => undefined);
+            setShowScanner(false);
+            void handleBarcodeHit(decodedText);
+          },
+          () => undefined,
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setScanError(
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? "Could not start camera."
+                : "تعذر تشغيل الكاميرا. استخدم مسدس الباركود أو البحث اليدوي.",
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      const inst = scannerRef.current;
+      scannerRef.current = null;
+      if (inst) {
+        void inst
+          .stop()
+          .catch(() => undefined)
+          .finally(() => {
+            try {
+              inst.clear();
+            } catch {
+              // ignore
+            }
+          });
+      }
+    };
+  }, [showScanner, handleBarcodeHit, isEn]);
 
   const totals = useMemo(() => {
     let gross = 0;
@@ -441,6 +565,7 @@ export function PosPortal({
       setTenderedCash("");
       setPayRef("");
       setCustomerQuery("");
+      setLastScanned(null);
       await loadCore();
       searchRef.current?.focus();
     } catch (err) {
@@ -515,7 +640,7 @@ export function PosPortal({
           onClick={() => onNavigate("/")}
           className="min-h-10 rounded-xl border px-5 text-xs font-bold"
         >
-          {isEn ? "Back to App" : "العودة للتطبيق"}
+          {isEn ? "Back to Store" : "العودة للتطبيق"}
         </button>
       </div>
     );
@@ -525,9 +650,9 @@ export function PosPortal({
     <div className="mx-auto max-w-7xl space-y-4 p-3 sm:p-5 print:p-0">
       <style>{`@media print { .no-print { display: none !important; } .print-receipt { display: block !important; width: 78mm !important; margin: 0 auto !important; border: none !important; box-shadow: none !important; } }`}</style>
 
-      {/* Header */}
+      {/* Crisp Header */}
       <header className="no-print rounded-3xl bg-gradient-to-l from-brand to-[#d95200] p-4 text-white shadow-sm sm:p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15">
               <StoreIcon className="h-6 w-6" />
@@ -543,37 +668,22 @@ export function PosPortal({
               )}
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {(
-              [
-                { p: "/", show: true, label: isEn ? "Store" : "العميل" },
-                { p: "/picker", show: portals.picker, label: "Picker" },
-                { p: "/dispatch", show: portals.dispatch, label: "Dispatch" },
-                { p: "/driver", show: portals.driver, label: "Driver & OTP" },
-                { p: "/admin", show: portals.admin, label: "BI&Admin" },
-              ] as const
-            )
-              .filter((b) => b.show)
-              .map((b) => (
-                <button
-                  key={b.p}
-                  type="button"
-                  onClick={() => onNavigate(b.p)}
-                  className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 font-bold hover:bg-white/20"
-                >
-                  {b.label}
-                </button>
-              ))}
-            <button
-              type="button"
-              onClick={onToggleLang}
-              className="min-h-9 rounded-xl border border-white/30 bg-white/15 px-3 font-extrabold"
-            >
-              {isEn ? "AR" : "EN"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onToggleLang}
+            className="min-h-9 rounded-xl border border-white/30 bg-white/15 px-3.5 text-xs font-extrabold"
+          >
+            {isEn ? "AR" : "EN"}
+          </button>
         </div>
       </header>
+
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/pos"
+        memberships={memberships}
+        onNavigate={onNavigate}
+      />
 
       {notice && (
         <div
@@ -589,8 +699,16 @@ export function PosPortal({
         </div>
       )}
 
-      {/* Open Shift Prompt or Shift Controls */}
-      {!activeShift ? (
+      {/* Loading skeleton (prevents Open-Shift form flash) */}
+      {loadingCore ? (
+        <div className="no-print space-y-3">
+          <div className="fw-skeleton h-14 w-full rounded-2xl" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="fw-skeleton h-72 rounded-3xl lg:col-span-7" />
+            <div className="fw-skeleton h-72 rounded-3xl lg:col-span-5" />
+          </div>
+        </div>
+      ) : !activeShift ? (
         <form onSubmit={(e) => void handleOpenShift(e)} className="no-print fw-card mx-auto max-w-md space-y-3 p-6 text-center">
           <h2 className="text-base font-extrabold text-ink">
             {isEn ? "Open Cashier Shift" : "فتح وردية كاشير جديدة"}
@@ -646,7 +764,6 @@ export function PosPortal({
             <button
               type="button"
               onClick={() => {
-                // Blind Cash Drop: cashier counts cash blindly when expected_cash_egp is masked
                 setCountedCash("");
                 setShowCloseModal(true);
               }}
@@ -658,33 +775,216 @@ export function PosPortal({
         </div>
       )}
 
-      {/* Register View */}
-      {activeShift && view === "register" && (
+      {/* Barcode-First Register View */}
+      {!loadingCore && activeShift && view === "register" && (
         <div className="no-print grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* Products Grid */}
-          <div className="space-y-3 lg:col-span-7">
-            <div className="fw-card flex items-center gap-2 p-2.5">
-              <SearchIcon className="h-4.5 w-4.5 shrink-0 text-muted" />
-              <input
-                ref={searchRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && /^\d{6,14}$/.test(query.trim())) {
-                    e.preventDefault();
-                    void handleBarcodeHit(query.trim());
-                    setQuery("");
-                  }
-                }}
-                placeholder={
-                  isEn
-                    ? "Search product or scan barcode (USB scanner ready)…"
-                    : "ابحث بالاسم أو امسح الباركود (يدعم مسدس الباركود مباشرة)…"
-                }
-                className="min-h-10 w-full bg-transparent text-sm font-medium outline-none"
-              />
+          {/* Left: Scan Bar + Spotlight + Receipt Table + Collapsible Quick Items */}
+          <div className="space-y-3 lg:col-span-8">
+            {/* Scan & Price Check Dock */}
+            <div className="fw-card space-y-2.5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex rounded-xl bg-canvas p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanMode("scan_to_cart");
+                      searchRef.current?.focus();
+                    }}
+                    className={`min-h-8 rounded-lg px-3 font-extrabold transition ${
+                      scanMode === "scan_to_cart" ? "bg-brand text-white" : "text-ink"
+                    }`}
+                  >
+                    {isEn ? "Scan to Cart" : "إضافة للفاتورة"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanMode("price_check");
+                      searchRef.current?.focus();
+                    }}
+                    className={`min-h-8 rounded-lg px-3 font-extrabold transition ${
+                      scanMode === "price_check" ? "bg-ink text-white" : "text-ink"
+                    }`}
+                  >
+                    {isEn ? "Price Check Only" : "فحص السعر فقط"}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowScanner(true)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-brand/35 bg-brand-soft px-3.5 text-xs font-extrabold text-brand hover:bg-brand hover:text-white"
+                >
+                  <BarcodeScanIcon className="h-4 w-4" />
+                  <span>{isEn ? "Camera Scan" : "مسح بالكاميرا"}</span>
+                </button>
+              </div>
+
+              <div className="relative">
+                <div className="flex items-center gap-2 rounded-xl border-2 border-brand/30 bg-canvas/50 px-3 focus-within:border-brand">
+                  <SearchIcon className="h-5 w-5 shrink-0 text-brand" />
+                  <input
+                    ref={searchRef}
+                    autoFocus
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && query.trim()) {
+                        e.preventDefault();
+                        const trimmed = query.trim();
+                        if (/^\d{4,14}$/.test(trimmed)) {
+                          void handleBarcodeHit(trimmed);
+                          setQuery("");
+                        } else if (catalog[0]) {
+                          selectItem(catalog[0], false);
+                          setQuery("");
+                        }
+                      }
+                    }}
+                    placeholder={
+                      scanMode === "price_check"
+                        ? isEn
+                          ? "Scan barcode or type name to check price…"
+                          : "امسح الباركود أو اكتب الاسم لمعرفة السعر فورًا…"
+                        : isEn
+                          ? "Scan barcode (USB/BT scanner ready) or search by name…"
+                          : "امسح الباركود بالمسدس أو ابحث بالاسم للإضافة فورًا…"
+                    }
+                    className="min-h-12 w-full bg-transparent text-sm font-bold outline-none"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="text-xs font-bold text-muted hover:text-ink"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {/* Instant search dropdown */}
+                {query.trim().length > 0 && (
+                  <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-64 overflow-y-auto rounded-2xl border bg-white p-1.5 shadow-xl">
+                    {catalog.length === 0 ? (
+                      <p className="p-3 text-center text-xs text-muted">
+                        {isEn ? "No matching product." : "لا يوجد منتج مطابق."}
+                      </p>
+                    ) : (
+                      catalog.map((it) => {
+                        const pack = fmtPack(it, lang);
+                        return (
+                          <button
+                            key={it.store_offer_id}
+                            type="button"
+                            onClick={() => {
+                              selectItem(it, false);
+                              setQuery("");
+                              searchRef.current?.focus();
+                            }}
+                            className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-start text-xs hover:bg-brand-soft/60"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-extrabold text-ink">
+                                {isEn ? it.name_en || it.name_ar : it.name_ar}
+                                {pack && (
+                                  <span className="ms-1.5 rounded bg-canvas px-1.5 py-0.5 text-[10px] font-bold text-muted">
+                                    {pack}
+                                  </span>
+                                )}
+                              </div>
+                              <div dir="ltr" className="font-mono text-[10px] text-muted">
+                                {it.barcode || "—"}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-end">
+                              <div className="font-extrabold text-brand">
+                                {it.price_egp} {isEn ? "EGP" : "ج.م"}
+                              </div>
+                              <div className="text-[10px] font-bold text-safe">
+                                {isEn ? "Stock:" : "المتاح:"} {it.sellable_qty}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
+            {/* Live Scanned Product Spotlight Banner */}
+            {lastScanned && (
+              <div
+                className={`fw-card flex flex-wrap items-center justify-between gap-3 border-2 p-4 ${
+                  lastScanned.mode === "added"
+                    ? "border-safe/40 bg-safe-soft/45"
+                    : "border-ink/25 bg-white"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  {lastScanned.item.image_url ? (
+                    <img
+                      src={lastScanned.item.image_url}
+                      alt=""
+                      className="h-14 w-14 rounded-2xl bg-white object-contain p-1 shadow-xs"
+                    />
+                  ) : (
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white">
+                      <ShoppingBagIcon className="h-6 w-6 text-muted" />
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          lastScanned.mode === "added"
+                            ? "bg-safe text-white"
+                            : "bg-ink text-white"
+                        }`}
+                      >
+                        {lastScanned.mode === "added"
+                          ? isEn ? "Added ✓" : "تمت الإضافة ✓"
+                          : isEn ? "Price Check" : "فحص سعر"}
+                      </span>
+                      <span dir="ltr" className="font-mono text-[11px] font-bold text-muted">
+                        {lastScanned.item.barcode || "—"}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-base font-extrabold text-ink">
+                      {isEn ? lastScanned.item.name_en || lastScanned.item.name_ar : lastScanned.item.name_ar}
+                      {fmtPack(lastScanned.item, lang) && (
+                        <span className="ms-2 rounded-md bg-white px-2 py-0.5 text-xs font-bold text-muted">
+                          {fmtPack(lastScanned.item, lang)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-4">
+                  <div className="text-end">
+                    <div className="text-2xl font-extrabold whitespace-nowrap text-brand">
+                      {lastScanned.item.price_egp}{" "}
+                      <span className="text-xs font-bold">{isEn ? "EGP" : "ج.م"}</span>
+                    </div>
+                    <div className="text-[11px] font-bold text-safe">
+                      {isEn ? "Available:" : "المتاح:"} {lastScanned.item.sellable_qty}
+                    </div>
+                  </div>
+                  {lastScanned.mode === "checked" && lastScanned.item.sellable_qty > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => addToCart(lastScanned.item, false)}
+                      className="min-h-10 rounded-xl bg-brand px-4 text-xs font-extrabold text-white"
+                    >
+                      {isEn ? "+ Add" : "+ إضافة"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Held Carts Bar */}
             {heldCarts.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {heldCarts.map((h) => (
@@ -700,62 +1000,18 @@ export function PosPortal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {catalog.map((it) => (
-                <button
-                  key={it.store_offer_id}
-                  type="button"
-                  onClick={() => addToCart(it)}
-                  className={`fw-card flex flex-col justify-between gap-2 p-3 text-start transition hover:border-brand ${
-                    it.sellable_qty <= 0 ? "opacity-50" : ""
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    {it.image_url ? (
-                      <img src={it.image_url} alt="" className="h-11 w-11 rounded-xl object-cover" />
-                    ) : (
-                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-canvas">
-                        <ShoppingBagIcon className="h-5 w-5 text-muted" />
-                      </div>
-                    )}
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                        it.sellable_qty > 5
-                          ? "bg-safe-soft text-safe"
-                          : it.sellable_qty > 0
-                            ? "bg-brand-soft text-brand"
-                            : "bg-danger-soft text-danger"
-                      }`}
-                    >
-                      {it.sellable_qty}
-                    </span>
-                  </div>
-                  <div>
-                    <div className="line-clamp-2 text-xs font-extrabold text-ink">
-                      {isEn ? it.name_en || it.name_ar : it.name_ar}
-                    </div>
-                    <div className="mt-1 text-sm font-extrabold text-brand">
-                      {it.price_egp} {isEn ? "EGP" : "ج.م"}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Cart & Tender Panel */}
-          <div className="lg:col-span-5">
-            <div className="fw-card sticky top-4 space-y-3 p-4">
-              <div className="flex items-center justify-between">
+            {/* Primary Receipt Line-Items Table */}
+            <div className="fw-card overflow-hidden">
+              <div className="flex items-center justify-between border-b bg-canvas/50 px-4 py-2.5">
                 <h2 className="text-sm font-extrabold text-ink">
-                  {isEn ? `Current Ticket (${cart.length})` : `الفاتورة الحالية (${cart.length})`}
+                  {isEn ? `Current Receipt (${cart.length})` : `الفاتورة الحالية (${cart.length} أصناف)`}
                 </h2>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
                     disabled={cart.length === 0}
                     onClick={handleHoldCart}
-                    className="rounded-lg border px-2.5 py-1 text-[11px] font-bold disabled:opacity-40"
+                    className="rounded-lg border bg-white px-2.5 py-1 text-[11px] font-bold disabled:opacity-40"
                   >
                     {isEn ? "Hold" : "تعليق"}
                   </button>
@@ -763,86 +1019,196 @@ export function PosPortal({
                     type="button"
                     disabled={cart.length === 0}
                     onClick={() => setCart([])}
-                    className="rounded-lg border px-2.5 py-1 text-[11px] font-bold text-danger disabled:opacity-40"
+                    className="rounded-lg border bg-white px-2.5 py-1 text-[11px] font-bold text-danger disabled:opacity-40"
                   >
                     {isEn ? "Clear" : "مسح"}
                   </button>
                 </div>
               </div>
 
-              <div className="max-h-64 space-y-2 overflow-y-auto">
-                {cart.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted">
-                    {isEn ? "Scan a barcode or tap a product to begin." : "امسح باركود أو اختر منتجًا لبدء الفاتورة."}
+              {cart.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-muted">
+                  <BarcodeScanIcon className="h-9 w-9 opacity-35" />
+                  <p className="text-sm font-bold text-ink">
+                    {isEn ? "Ready to scan" : "جاهز لقراءة الباركود"}
                   </p>
-                ) : (
-                  cart.map((c, idx) => (
-                    <div key={c.item.store_offer_id} className="rounded-xl border bg-canvas/50 p-2.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-ink">
-                          {isEn ? c.item.name_en || c.item.name_ar : c.item.name_ar}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setCart((p) => p.filter((_, i) => i !== idx))}
-                          className="text-danger hover:underline"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCart((p) =>
-                                p.map((row, i) =>
-                                  i === idx
-                                    ? { ...row, qty: String(Math.max(0.05, Number((toNum(row.qty) - 1).toFixed(3)))) }
-                                    : row,
-                                ),
-                              )
-                            }
-                            className="h-7 w-7 rounded-lg border bg-white font-bold"
-                          >
-                            -
-                          </button>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0.001"
-                            value={c.qty}
-                            onChange={(e) =>
-                              setCart((p) => p.map((row, i) => (i === idx ? { ...row, qty: e.target.value } : row)))
-                            }
-                            className="h-7 w-16 rounded-lg border bg-white px-1.5 text-center font-bold"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCart((p) =>
-                                p.map((row, i) =>
-                                  i === idx ? { ...row, qty: String(Number((toNum(row.qty) + 1).toFixed(3))) } : row,
-                                ),
-                              )
-                            }
-                            className="h-7 w-7 rounded-lg border bg-white font-bold"
-                          >
-                            +
-                          </button>
+                  <p className="text-xs">
+                    {isEn
+                      ? "Scan any product to show its name, price, and add it directly."
+                      : "امسح أي منتج ليظهر اسمه وسعره فورًا وينزل في الفاتورة."}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-start text-xs">
+                    <thead>
+                      <tr className="border-b bg-canvas/35 text-muted">
+                        <th className="p-3 text-start">{isEn ? "Product & Barcode" : "المنتج والباركود"}</th>
+                        <th className="p-3 text-start whitespace-nowrap">{isEn ? "Unit Price" : "سعر الوحدة"}</th>
+                        <th className="p-3 text-center">{isEn ? "Qty / Wt" : "الكمية / الوزن"}</th>
+                        <th className="p-3 text-end whitespace-nowrap">{isEn ? "Line Total" : "الإجمالي"}</th>
+                        <th className="p-3 text-center" aria-label={isEn ? "Remove" : "حذف"} />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cart.map((c, idx) => {
+                        const pack = fmtPack(c.item, lang);
+                        const lineNet = toNum(c.qty) * toNum(c.item.price_egp) - toNum(c.item_discount_egp);
+                        return (
+                          <tr key={c.item.store_offer_id} className="border-b last:border-b-0">
+                            <td className="p-3">
+                              <div className="font-extrabold text-ink">
+                                {isEn ? c.item.name_en || c.item.name_ar : c.item.name_ar}
+                                {pack && (
+                                  <span className="ms-1.5 rounded bg-canvas px-1.5 py-0.5 text-[10px] font-bold text-muted">
+                                    {pack}
+                                  </span>
+                                )}
+                              </div>
+                              <div dir="ltr" className="font-mono text-[10px] text-muted">
+                                {c.item.barcode || "—"}
+                              </div>
+                            </td>
+                            <td className="p-3 font-bold whitespace-nowrap text-ink">
+                              {c.item.price_egp} {isEn ? "EGP" : "ج.م"}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCart((p) =>
+                                      p.map((row, i) =>
+                                        i === idx
+                                          ? { ...row, qty: String(Math.max(0.05, Number((toNum(row.qty) - 1).toFixed(3)))) }
+                                          : row,
+                                      ),
+                                    )
+                                  }
+                                  className="h-8 w-8 rounded-lg border bg-white font-bold hover:bg-canvas"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  min="0.001"
+                                  value={c.qty}
+                                  onChange={(e) =>
+                                    setCart((p) => p.map((row, i) => (i === idx ? { ...row, qty: e.target.value } : row)))
+                                  }
+                                  className="h-8 w-16 rounded-lg border bg-white px-1.5 text-center font-extrabold"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCart((p) =>
+                                      p.map((row, i) =>
+                                        i === idx ? { ...row, qty: String(Number((toNum(row.qty) + 1).toFixed(3))) } : row,
+                                      ),
+                                    )
+                                  }
+                                  className="h-8 w-8 rounded-lg border bg-white font-bold hover:bg-canvas"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </td>
+                            <td className="p-3 text-end text-sm font-extrabold whitespace-nowrap text-brand">
+                              {fmtMoney(lineNet)}
+                            </td>
+                            <td className="p-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setCart((p) => p.filter((_, i) => i !== idx))}
+                                className="rounded-lg px-2 py-1 text-danger hover:bg-danger-soft"
+                              >
+                                ✕
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Quick Items Drawer (for items without barcode) */}
+            <div className="fw-card overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowQuickItems((v) => !v)}
+                className="flex w-full items-center justify-between px-4 py-3 text-xs font-extrabold text-ink hover:bg-canvas/50"
+              >
+                <span>
+                  {isEn
+                    ? `Quick Items / No Barcode (${quickCatalog.length})`
+                    : `الأصناف السريعة / بدون باركود (${quickCatalog.length})`}
+                </span>
+                <span className="text-brand">{showQuickItems ? "▲" : "▼"}</span>
+              </button>
+              {showQuickItems && (
+                <div className="grid grid-cols-2 gap-2 border-t p-3 sm:grid-cols-3 md:grid-cols-4">
+                  {quickCatalog.map((it) => {
+                    const pack = fmtPack(it, lang);
+                    return (
+                      <button
+                        key={it.store_offer_id}
+                        type="button"
+                        onClick={() => selectItem(it, false)}
+                        className={`rounded-xl border bg-canvas/40 p-2.5 text-start text-xs transition hover:border-brand hover:bg-white ${
+                          it.sellable_qty <= 0 ? "opacity-50" : ""
+                        }`}
+                      >
+                        <div className="line-clamp-2 font-extrabold text-ink">
+                          {isEn ? it.name_en || it.name_ar : it.name_ar}
                         </div>
-                        <span className="font-extrabold text-brand">
-                          {fmtMoney(toNum(c.qty) * toNum(c.item.price_egp) - toNum(c.item_discount_egp))}
-                        </span>
-                      </div>
-                    </div>
-                  ))
+                        {pack && <div className="text-[10px] text-muted">{pack}</div>}
+                        <div className="mt-1 flex items-center justify-between">
+                          <span className="font-extrabold text-brand">{it.price_egp}</span>
+                          <span className="text-[10px] font-bold text-safe">{it.sellable_qty}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Payment & Totals Panel */}
+          <div className="lg:col-span-4">
+            <div className="fw-card sticky top-4 space-y-3 p-4">
+              <div className="space-y-1 rounded-2xl bg-canvas p-3.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted">{isEn ? "Gross" : "الإجمالي"}</span>
+                  <span className="font-bold">{fmtMoney(totals.gross)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted">{isEn ? "Discount" : "الخصم"}</span>
+                  <span className="font-bold text-safe">-{fmtMoney(totals.disc)}</span>
+                </div>
+                <div className="flex justify-between border-t pt-2 text-lg font-extrabold text-ink">
+                  <span>{isEn ? "Net Due" : "الصافي"}</span>
+                  <span className="whitespace-nowrap text-brand">
+                    {fmtMoney(totals.net)} {isEn ? "EGP" : "ج.م"}
+                  </span>
+                </div>
+                {(paymentMethod === "cash" || paymentMethod === "split") && totals.change > 0 && (
+                  <div className="flex justify-between pt-1 text-sm font-extrabold text-safe">
+                    <span>{isEn ? "Change Due" : "الباقي للعميل"}</span>
+                    <span>
+                      {fmtMoney(totals.change)} {isEn ? "EGP" : "ج.م"}
+                    </span>
+                  </div>
                 )}
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <label className="space-y-1">
-                  <span className="font-bold text-muted">{isEn ? "Discount (EGP)" : "خصم الفاتورة (ج.م)"}</span>
+                  <span className="font-bold text-muted">{isEn ? "Discount (EGP)" : "خصم (ج.م)"}</span>
                   <input
                     value={orderDiscount}
                     onChange={(e) => setOrderDiscount(e.target.value)}
@@ -850,7 +1216,7 @@ export function PosPortal({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-bold text-muted">{isEn ? "Customer Phone/Email" : "هاتف/إيميل العميل (اختياري)"}</span>
+                  <span className="font-bold text-muted">{isEn ? "Customer" : "هاتف/إيميل العميل"}</span>
                   <input
                     value={customerQuery}
                     onChange={(e) => setCustomerQuery(e.target.value)}
@@ -865,7 +1231,7 @@ export function PosPortal({
                   [
                     ["cash", isEn ? "Cash" : "كاش"],
                     ["card", isEn ? "Card" : "بطاقة"],
-                    ["instapay", "InstaPay"],
+                    ["instapay", "Insta"],
                     ["wallet", isEn ? "Wallet" : "محفظة"],
                     ["split", isEn ? "Split" : "مختلط"],
                   ] as const
@@ -901,14 +1267,14 @@ export function PosPortal({
                       onClick={() => setTenderedCash(fmtMoney(totals.net))}
                       className="rounded-lg border bg-safe-soft px-2.5 py-1 font-bold text-safe"
                     >
-                      {isEn ? "Exact" : "المبلغ بالضبط"}
+                      {isEn ? "Exact" : "بالضبط"}
                     </button>
                   </div>
                   <input
                     value={tenderedCash}
                     onChange={(e) => setTenderedCash(e.target.value)}
                     placeholder={isEn ? "Cash received…" : "المدفوع نقدًا…"}
-                    className="min-h-9 w-full rounded-xl border px-3 font-extrabold"
+                    className="min-h-10 w-full rounded-xl border px-3 font-extrabold"
                   />
                 </div>
               )}
@@ -924,7 +1290,7 @@ export function PosPortal({
                     <input value={splitCard} onChange={(e) => setSplitCard(e.target.value)} className="min-h-9 w-full rounded-lg border px-2 font-bold" />
                   </label>
                   <label className="space-y-0.5">
-                    <span className="font-bold text-muted">InstaPay</span>
+                    <span className="font-bold text-muted">Insta</span>
                     <input value={splitInsta} onChange={(e) => setSplitInsta(e.target.value)} className="min-h-9 w-full rounded-lg border px-2 font-bold" />
                   </label>
                 </div>
@@ -934,31 +1300,10 @@ export function PosPortal({
                 <input
                   value={payRef}
                   onChange={(e) => setPayRef(e.target.value)}
-                  placeholder={isEn ? "Approval / transfer reference (optional)" : "رقم المرجع / التحويل (اختياري)"}
+                  placeholder={isEn ? "Approval / reference # (optional)" : "رقم المرجع (اختياري)"}
                   className="min-h-9 w-full rounded-xl border px-3 text-xs"
                 />
               )}
-
-              <div className="space-y-1 rounded-2xl bg-canvas p-3 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-muted">{isEn ? "Gross" : "الإجمالي"}</span>
-                  <span className="font-bold">{fmtMoney(totals.gross)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted">{isEn ? "Discount" : "الخصم"}</span>
-                  <span className="font-bold text-safe">-{fmtMoney(totals.disc)}</span>
-                </div>
-                <div className="flex justify-between border-t pt-1.5 text-base font-extrabold text-ink">
-                  <span>{isEn ? "Net Due" : "الصافي"}</span>
-                  <span className="text-brand">{fmtMoney(totals.net)} {isEn ? "EGP" : "ج.م"}</span>
-                </div>
-                {(paymentMethod === "cash" || paymentMethod === "split") && totals.change > 0 && (
-                  <div className="flex justify-between text-sm font-extrabold text-safe">
-                    <span>{isEn ? "Change Due" : "الباقي للعميل"}</span>
-                    <span>{fmtMoney(totals.change)} {isEn ? "EGP" : "ج.م"}</span>
-                  </div>
-                )}
-              </div>
 
               <button
                 type="button"
@@ -978,7 +1323,7 @@ export function PosPortal({
       )}
 
       {/* Sales & Returns View */}
-      {activeShift && view === "sales" && (
+      {!loadingCore && activeShift && view === "sales" && (
         <div className="no-print fw-card space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <input
@@ -1013,11 +1358,7 @@ export function PosPortal({
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-extrabold text-safe">{s.net_sales_egp} {isEn ? "EGP" : "ج.م"}</span>
-                    <button
-                      type="button"
-                      onClick={() => setReceiptSale(s)}
-                      className="rounded-lg border px-2.5 py-1 font-bold"
-                    >
+                    <button type="button" onClick={() => setReceiptSale(s)} className="rounded-lg border px-2.5 py-1 font-bold">
                       {isEn ? "Print" : "طباعة"}
                     </button>
                   </div>
@@ -1056,7 +1397,7 @@ export function PosPortal({
       )}
 
       {/* Shifts / Z-Report View */}
-      {activeShift && view === "shifts" && (
+      {!loadingCore && activeShift && view === "shifts" && (
         <div className="no-print fw-card space-y-3 p-4">
           <div className="flex justify-end">
             <button
@@ -1111,6 +1452,28 @@ export function PosPortal({
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Camera Barcode Scanner Modal */}
+      {showScanner && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-ink">
+                {isEn ? "Scan Product Barcode" : "مسح باركود المنتج بالكاميرا"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowScanner(false)}
+                className="rounded-lg p-1 text-muted hover:bg-canvas"
+              >
+                <CloseIcon className="h-5 w-5" />
+              </button>
+            </div>
+            <div id={scannerRegionId} className="overflow-hidden rounded-xl bg-black/90" />
+            {scanError && <p className="text-xs font-bold text-danger">{scanError}</p>}
           </div>
         </div>
       )}

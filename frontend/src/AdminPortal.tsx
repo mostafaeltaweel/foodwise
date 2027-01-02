@@ -35,7 +35,8 @@ import { AdminFinanceSection } from "./components/admin/AdminFinanceSection";
 import { AdminMonitoringSection } from "./components/admin/AdminMonitoringSection";
 import { AdminSettingsSection } from "./components/admin/AdminSettingsSection";
 import { downloadExcelCsv } from "./lib/csvExport";
-import { computeEffectivePermissions, getAllowedPortals, getPortalsForRole, ROLE_DEFAULT_PERMS } from "./lib/rbac";
+import { computeEffectivePermissions, getPortalsForRole, ROLE_DEFAULT_PERMS } from "./lib/rbac";
+import { StaffPortalNavBar } from "./components/StaffPortalNavBar";
 import {
   LockIcon,
   ShieldCheckIcon,
@@ -99,7 +100,6 @@ export function AdminPortal({
   const activeMembership =
     memberships.find((m) => m.is_active && m.store_id === selectedStoreId) ?? null;
   const perms = activeMembership?.effective_permissions ?? null;
-  const portals = getAllowedPortals(memberships);
   const [staffDrafts, setStaffDrafts] = useState<
     Record<
       string,
@@ -377,49 +377,6 @@ export function AdminPortal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate("/")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Store" : "العميل"}
-            </button>
-            {portals.picker && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/picker")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                Picker
-              </button>
-            )}
-            {portals.dispatch && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/dispatch")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                Dispatch
-              </button>
-            )}
-            {portals.driver && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/driver")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                Driver & OTP
-              </button>
-            )}
-            {portals.pos && (
-              <button
-                type="button"
-                onClick={() => onNavigate("/pos")}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-              >
-                POS
-              </button>
-            )}
-            <button
-              type="button"
               onClick={onToggleLang}
               className="min-h-10 rounded-xl border border-white/30 bg-white/15 px-3.5 text-xs font-extrabold text-white hover:bg-white/25"
             >
@@ -428,6 +385,13 @@ export function AdminPortal({
           </div>
         </div>
       </header>
+
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/admin"
+        memberships={memberships}
+        onNavigate={onNavigate}
+      />
 
       {notice && (
         <div
@@ -514,8 +478,8 @@ export function AdminPortal({
         </section>
       ) : (
         <>
-          {/* 6-Tab Navigation */}
-          <nav className="flex items-center gap-1.5 overflow-x-auto rounded-2xl border bg-white p-1.5 whitespace-nowrap shadow-xs">
+          {/* 8-Tab Navigation (wraps cleanly on desktop) */}
+          <nav className="flex flex-wrap items-center gap-1.5 rounded-2xl border bg-white p-1.5 shadow-xs">
             {(
               [
                 { key: "pnl", show: perms.can_view_costs, ar: "الأرباح والتوقعات", en: "P&L & Forecast" },

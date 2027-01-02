@@ -32,7 +32,7 @@ import { FamilyHubPanel } from "./FamilyHubPanel";
 import { FeedbackModal } from "./components/FeedbackModal";
 import { NotificationsDrawer } from "./components/NotificationsDrawer";
 import { installGlobalErrorReporting } from "./components/ErrorBoundary";
-import { getAllowedPortals } from "./lib/rbac";
+import { StaffPortalNavBar, type PortalPath } from "./components/StaffPortalNavBar";
 import type { StorefrontView } from "./StorefrontPanel";
 
 const AdminPortal = lazy(() => import("./AdminPortal").then((m) => ({ default: m.AdminPortal })));
@@ -4059,8 +4059,6 @@ function InventoryPanel({
   );
 }
 
-type PortalPath = "/" | "/picker" | "/dispatch" | "/driver" | "/pos" | "/admin";
-
 function readPortalPath(): PortalPath {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/picker") return "/picker";
@@ -5056,71 +5054,12 @@ export default function App() {
         })}
       </nav>
 
-      {staffMemberships.length > 0 && (() => {
-        const staffPortals = getAllowedPortals(staffMemberships);
-        return (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-ink/15 bg-white px-4 py-2 text-xs shadow-xs">
-            <span className="font-bold text-ink">
-              {lang === "en" ? "Store Staff Access" : "بوابات فريق المتجر"}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {staffPortals.picker && (
-                <button
-                  type="button"
-                  onClick={() => navigatePortal("/picker")}
-                  className="min-h-8 rounded-lg bg-safe-soft px-3 font-bold text-safe hover:bg-safe hover:text-white"
-                >
-                  Picker
-                </button>
-              )}
-              {staffPortals.dispatch && (
-                <button
-                  type="button"
-                  onClick={() => navigatePortal("/dispatch")}
-                  className="min-h-8 rounded-lg bg-canvas px-3 font-bold text-ink hover:bg-ink hover:text-white"
-                >
-                  Dispatch
-                </button>
-              )}
-              {staffPortals.driver && (
-                <button
-                  type="button"
-                  onClick={() => navigatePortal("/driver")}
-                  className="min-h-8 rounded-lg bg-canvas px-3 font-bold text-ink hover:bg-ink hover:text-white"
-                >
-                  Driver & OTP
-                </button>
-              )}
-              {staffPortals.pos && (
-                <button
-                  type="button"
-                  onClick={() => navigatePortal("/pos")}
-                  className="min-h-8 rounded-lg bg-brand-soft px-3 font-bold text-brand hover:bg-brand hover:text-white"
-                >
-                  POS
-                </button>
-              )}
-              {staffPortals.admin && (
-                <button
-                  type="button"
-                  onClick={() => navigatePortal("/admin")}
-                  className="min-h-8 rounded-lg bg-brand-soft px-3 font-bold text-brand hover:bg-brand hover:text-white"
-                >
-                  BI&Admin
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="min-h-8 rounded-lg border border-ink/20 bg-white px-2.5 font-bold text-ink hover:bg-canvas"
-                title={lang === "en" ? "Reload App" : "إعادة تشغيل / تحديث التطبيق"}
-              >
-                {lang === "en" ? "↻ Reload" : "↻ تحديث"}
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      <StaffPortalNavBar
+        lang={lang}
+        activePath="/"
+        memberships={staffMemberships}
+        onNavigate={navigatePortal}
+      />
 
       {reloadPendingMsg && <Banner tone="warn">{reloadPendingMsg}</Banner>}
       {stores[0]?.maintenance_mode && (
