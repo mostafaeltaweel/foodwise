@@ -17,16 +17,29 @@ from app.schemas import (
     StoreFeatureFlags,
     SystemRestartRequest,
 )
+from app.services.logistics import settle_cod_custody
 from app.services.pos import (
     compute_pos_return_amounts,
     compute_pos_sale_totals,
     compute_shift_expected_cash,
+    create_pos_return,
+    create_pos_sale,
+    get_active_pos_shift,
+    record_cash_movement,
 )
 from app.services.rate_limit import ai_limiter, barcode_limiter, reset_all_limiters
 from app.services.store_ops import (
     ALLOWLISTED_PERMISSIONS,
     StoreOpsError,
+    StoreOpsForbiddenError,
     resolve_effective_permissions,
+)
+from app.schemas import (
+    PosCashMovementCreate,
+    PosReturnCreate,
+    PosSaleCreate,
+    PosSaleLineInput,
+    SettleCodRequest,
 )
 
 
@@ -210,3 +223,137 @@ def test_all_pos_and_system_routes_require_auth() -> None:
     for method, path in checks:
         resp = client.request(method, path, json={} if method == "POST" else None)
         assert resp.status_code == 401, f"{method} {path} returned {resp.status_code}"
+
+
+class _FakeResult:
+    def __init__(self, row=None):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _FakeConn:
+    def __init__(self, handler):
+        self._handler = handler
+
+    def execute(self, sql: str, params=()):
+        return _FakeResult(self._handler(sql, params))
+
+
+def test_cashier_separation_of_duties_and_blind_cash_drop() -> None:
+    store_id = uuid4()
+    cashier_id = uuid4()
+    shift_id = uuid4()
+    sale_id = uuid4()
+    offer_id = uuid4()
+
+    def _cashier_handler(sql: str, _params):
+        if "FROM public.staff_memberships" in sql:
+            return {"role_template": "cashier", "permissions_override": {}}
+        if "FROM public.pos_shifts s" in sql:
+            from datetime import datetime, timezone
+            return {
+                "id": shift_id,
+                "store_id": store_id,
+                "cashier_id": cashier_id,
+                "cashier_name": "Ali",
+                "status": "open",
+                "opening_float_egp": Decimal("500.00"),
+                "expected_cash_egp": None,
+                "counted_cash_egp": None,
+                "variance_egp": None,
+                "notes": None,
+                "opened_at": datetime.now(timezone.utc),
+                "closed_at": None,
+                "closed_by": None,
+            }
+        if "FROM public.pos_sales" in sql:
+            return {
+                "sales_count": 2,
+                "cash_sales_egp": Decimal("150.00"),
+                "card_sales_egp": Decimal("0.00"),
+                "instapay_sales_egp": Decimal("0.00"),
+            }
+        if "FROM public.pos_sale_returns" in sql:
+            return {"cash_refunds_egp": Decimal("0.00")}
+        if "FROM public.pos_cash_movements" in sql:
+            return {"paid_in_egp": Decimal("0.00"), "paid_out_egp": Decimal("0.00")}
+        return None
+
+    conn = _FakeConn(_cashier_handler)
+
+    # 1. Blind Cash Drop: cashier cannot peek expected cash on an open shift
+    active = get_active_pos_shift(conn, store_id=store_id, actor_user_id=cashier_id)
+    assert active is not None
+    assert active.expected_cash_egp is None
+    assert active.cash_sales_egp == Decimal("150.00")
+
+    # 2. Cashier cannot apply ad-hoc order or line discounts
+    with pytest.raises(StoreOpsForbiddenError, match="discount"):
+        create_pos_sale(
+            conn,
+            store_id=store_id,
+            actor_user_id=cashier_id,
+            payload=PosSaleCreate(
+                shift_id=shift_id,
+                discount_egp=Decimal("5.00"),
+                items=[PosSaleLineInput(store_offer_id=offer_id, qty=Decimal("1"))],
+            ),
+        )
+
+    # 3. Cashier cannot record paid_out cash withdrawals without can_settle_cash
+    with pytest.raises(StoreOpsForbiddenError, match="paid_out"):
+        record_cash_movement(
+            conn,
+            store_id=store_id,
+            shift_id=shift_id,
+            actor_user_id=cashier_id,
+            payload=PosCashMovementCreate(
+                movement_type="paid_out", amount_egp=Decimal("50.00"), reason="petty cash"
+            ),
+        )
+
+    # 4. Cashier cannot process refunds/returns without cancel/settle permission
+    with pytest.raises(StoreOpsForbiddenError, match="return"):
+        create_pos_return(
+            conn,
+            store_id=store_id,
+            sale_id=sale_id,
+            actor_user_id=cashier_id,
+            payload=PosReturnCreate(
+                sale_item_id=uuid4(),
+                qty=Decimal("1"),
+                disposition="return_to_waste",
+                refund_method="cash",
+                reason="damaged",
+            ),
+        )
+
+
+def test_driver_cannot_self_settle_cod_custody() -> None:
+    store_id = uuid4()
+    custody_id = uuid4()
+    driver_id = uuid4()
+
+    conn = _FakeConn(
+        lambda _sql, _p: {
+            "id": custody_id,
+            "order_id": uuid4(),
+            "driver_id": driver_id,
+            "expected_cod_egp": Decimal("100.00"),
+            "collected_cod_egp": Decimal("100.00"),
+            "settled_egp": Decimal("0.00"),
+            "status": "collected_by_driver",
+        }
+    )
+
+    with pytest.raises(StoreOpsForbiddenError, match="own COD"):
+        settle_cod_custody(
+            conn,
+            store_id=store_id,
+            custody_id=custody_id,
+            actor_user_id=driver_id,
+            actor_role="dispatch_manager",
+            payload=SettleCodRequest(settled_egp=Decimal("100.00")),
+        )

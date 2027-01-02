@@ -35,6 +35,7 @@ import { AdminFinanceSection } from "./components/admin/AdminFinanceSection";
 import { AdminMonitoringSection } from "./components/admin/AdminMonitoringSection";
 import { AdminSettingsSection } from "./components/admin/AdminSettingsSection";
 import { downloadExcelCsv } from "./lib/csvExport";
+import { computeEffectivePermissions, getAllowedPortals, getPortalsForRole, ROLE_DEFAULT_PERMS } from "./lib/rbac";
 import {
   LockIcon,
   ShieldCheckIcon,
@@ -98,6 +99,16 @@ export function AdminPortal({
   const activeMembership =
     memberships.find((m) => m.is_active && m.store_id === selectedStoreId) ?? null;
   const perms = activeMembership?.effective_permissions ?? null;
+  const portals = getAllowedPortals(memberships);
+  const [staffDrafts, setStaffDrafts] = useState<
+    Record<
+      string,
+      {
+        role_template: StaffRoleTemplate;
+        permissions_override: Partial<Record<StaffPermissionKey, boolean>>;
+      }
+    >
+  >({});
 
   const [tab, setTab] = useState<AdminTab>("pnl");
   const [days, setDays] = useState<number>(30);
@@ -309,6 +320,41 @@ export function AdminPortal({
     }
   };
 
+  const handleSaveStaffDraft = async (m: StaffMembership) => {
+    if (!token || !selectedStoreId) return;
+    const draft = staffDrafts[m.id];
+    if (!draft) return;
+    setBusy(`save-staff-${m.id}`);
+    setNotice(null);
+    try {
+      await api.updateAdminStaff(
+        selectedStoreId,
+        m.id,
+        {
+          role_template: draft.role_template,
+          permissions_override: draft.permissions_override,
+        },
+        token,
+      );
+      setStaffDrafts((prev) => {
+        const next = { ...prev };
+        delete next[m.id];
+        return next;
+      });
+      setNotice({
+        tone: "ok",
+        text: isEn
+          ? `Updated permissions for ${m.full_name || "staff member"}.`
+          : `تم تحديث دور وصلاحيات ${m.full_name || "الموظف"} بنجاح.`,
+      });
+      await loadTab();
+    } catch (err) {
+      setNotice({ tone: "danger", text: err instanceof ApiError ? err.message : "Error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const activeFlags = settings?.feature_flags ?? stores[0]?.feature_flags ?? DEFAULT_STORE_FEATURE_FLAGS;
   const maxDailySales = Math.max(
     1,
@@ -325,14 +371,7 @@ export function AdminPortal({
               <ShieldCheckIcon className="h-6 w-6 text-white" />
             </div>
             <div>
-              <h1 className="text-xl font-extrabold sm:text-2xl">
-                {isEn ? "Store Admin & Control Center" : "لوحة الإدارة والتحكم (Admin BI)"}
-              </h1>
-              <p className="text-xs font-medium text-white/85 sm:text-sm">
-                {isEn
-                  ? "Products, media, promo banners, feature flags, P&L, logs & feedback"
-                  : "المنتجات، الصور، بانر العروض، الأرباح، سجل الأخطاء، الملاحظات والإعدادات"}
-              </p>
+              <h1 className="text-xl font-extrabold sm:text-2xl">BI&Admin</h1>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -341,36 +380,44 @@ export function AdminPortal({
               onClick={() => onNavigate("/")}
               className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
             >
-              {isEn ? "Customer App" : "تطبيق العميل"}
+              {isEn ? "Store" : "العميل"}
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/picker")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Picker Queue" : "بوابة التحضير"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/dispatch")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Dispatch" : "برج التوزيع"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/driver")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Driver" : "المندوب"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/pos")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "POS" : "الكاشير"}
-            </button>
+            {portals.picker && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/picker")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Picker
+              </button>
+            )}
+            {portals.dispatch && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/dispatch")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Dispatch
+              </button>
+            )}
+            {portals.driver && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/driver")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Driver & OTP
+              </button>
+            )}
+            {portals.pos && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/pos")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                POS
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleLang}
@@ -724,13 +771,20 @@ export function AdminPortal({
             />
           )}
 
-          {/* TAB 4: Staff & RBAC */}
+          {/* TAB 4: Staff & RBAC Matrix */}
           {tab === "staff" && (
             <div className="space-y-5">
               <form onSubmit={(e) => void handleAddStaff(e)} className="fw-card space-y-4 p-5 text-xs">
-                <h3 className="text-sm font-extrabold text-ink">
-                  {isEn ? "Add or Update Staff by Email" : "إضافة أو تحديث موظف بالبريد الإلكتروني"}
-                </h3>
+                <div>
+                  <h3 className="text-sm font-extrabold text-ink">
+                    {isEn ? "Add or Update Staff by Email" : "إضافة أو تحديث موظف وتخصيص صلاحياته"}
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    {isEn
+                      ? "Pick a role template, then fine-tune individual permissions. No user can escalate above their own authority."
+                      : "اختر قالب الدور ثم فعّل/أوقف أي صلاحية فردية للموظف — يحظر النظام منح صلاحية أعلى من صلاحياتك تلقائيًا."}
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <input
                     type="email"
@@ -742,8 +796,11 @@ export function AdminPortal({
                   />
                   <select
                     value={newStaffRole}
-                    onChange={(e) => setNewStaffRole(e.target.value as StaffRoleTemplate)}
-                    className="min-h-10 rounded-xl border bg-white px-3"
+                    onChange={(e) => {
+                      setNewStaffRole(e.target.value as StaffRoleTemplate);
+                      setNewStaffOverrides({});
+                    }}
+                    className="min-h-10 rounded-xl border bg-white px-3 font-bold"
                   >
                     {ROLE_OPTIONS.map((r) => (
                       <option key={r.value} value={r.value}>
@@ -752,20 +809,69 @@ export function AdminPortal({
                     ))}
                   </select>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {PERM_KEYS.map((p) => (
-                    <label key={p.key} className="flex items-center gap-1.5 rounded-full border bg-canvas/40 px-3 py-1 font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(newStaffOverrides[p.key])}
-                        onChange={(e) =>
-                          setNewStaffOverrides((prev) => ({ ...prev, [p.key]: e.target.checked }))
-                        }
-                      />
-                      {isEn ? p.en : p.ar}
-                    </label>
-                  ))}
-                </div>
+                {(() => {
+                  const effNew = computeEffectivePermissions(newStaffRole, newStaffOverrides);
+                  const newPortals = getPortalsForRole(newStaffRole, newStaffOverrides);
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap gap-2">
+                        {PERM_KEYS.map((p) => {
+                          const checked = effNew[p.key];
+                          const actorCanGrant = Boolean(perms?.[p.key]);
+                          const isOverride = typeof newStaffOverrides[p.key] === "boolean";
+                          return (
+                            <label
+                              key={p.key}
+                              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-semibold transition ${
+                                checked
+                                  ? "border-safe/40 bg-safe-soft/60 text-safe"
+                                  : "border-line bg-canvas/40 text-muted"
+                              } ${!actorCanGrant ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!actorCanGrant}
+                                checked={checked}
+                                onChange={(e) => {
+                                  const nextVal = e.target.checked;
+                                  const baseVal = ROLE_DEFAULT_PERMS[newStaffRole][p.key];
+                                  setNewStaffOverrides((prev) => {
+                                    const copy = { ...prev };
+                                    if (nextVal === baseVal) delete copy[p.key];
+                                    else copy[p.key] = nextVal;
+                                    return copy;
+                                  });
+                                }}
+                              />
+                              <span>{isEn ? p.en : p.ar}</span>
+                              {isOverride && <span className="text-[10px] font-extrabold">★</span>}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="font-bold text-muted">
+                          {isEn ? "Accessible Portals:" : "البوابات المسموحة:"}
+                        </span>
+                        {(
+                          [
+                            ["POS", newPortals.pos],
+                            ["Picker", newPortals.picker],
+                            ["Dispatch", newPortals.dispatch],
+                            ["Driver & OTP", newPortals.driver],
+                            ["BI&Admin", newPortals.admin],
+                          ] as const
+                        )
+                          .filter(([, ok]) => ok)
+                          .map(([name]) => (
+                            <span key={name} className="rounded-md bg-ink px-2 py-0.5 text-[10px] font-bold text-white">
+                              {name}
+                            </span>
+                          ))}
+                      </div>
+                    </div>
+                  );
+                })()}
                 <button
                   type="submit"
                   disabled={busy === "add-staff"}
@@ -775,31 +881,130 @@ export function AdminPortal({
                 </button>
               </form>
 
-              <section className="fw-card space-y-2 p-5 text-xs">
+              <section className="fw-card space-y-3 p-5 text-xs">
                 <h3 className="text-sm font-extrabold text-ink">
-                  {isEn ? `Store Staff (${staffList.length})` : `فريق المتجر (${staffList.length})`}
+                  {isEn ? `Store Staff Matrix (${staffList.length})` : `مصفوفة صلاحيات فريق المتجر (${staffList.length})`}
                 </h3>
-                {staffList.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-canvas/35 px-3 py-2.5"
-                  >
-                    <div>
-                      <strong className="text-ink">{m.full_name || m.user_id.slice(0, 8)}</strong>{" "}
-                      <span className="text-muted">· {m.role_template}</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy === `staff-${m.id}`}
-                      onClick={() => void handleToggleStaffActive(m)}
-                      className={`rounded-lg px-3 py-1 font-bold ${
-                        m.is_active ? "bg-safe-soft text-safe" : "bg-danger-soft text-danger"
-                      }`}
+                {staffList.map((m) => {
+                  const draft = staffDrafts[m.id] ?? {
+                    role_template: m.role_template,
+                    permissions_override: m.permissions_override ?? {},
+                  };
+                  const eff = computeEffectivePermissions(draft.role_template, draft.permissions_override);
+                  const memberPortals = getPortalsForRole(draft.role_template, draft.permissions_override);
+                  const isDirty = Boolean(staffDrafts[m.id]);
+                  return (
+                    <div
+                      key={m.id}
+                      className="space-y-3 rounded-2xl border bg-canvas/35 p-4"
                     >
-                      {m.is_active ? (isEn ? "Active" : "نشط") : isEn ? "Suspended" : "موقوف"}
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-sm text-ink">{m.full_name || m.user_id.slice(0, 8)}</strong>
+                          <select
+                            value={draft.role_template}
+                            onChange={(e) =>
+                              setStaffDrafts((prev) => ({
+                                ...prev,
+                                [m.id]: {
+                                  role_template: e.target.value as StaffRoleTemplate,
+                                  permissions_override: {},
+                                },
+                              }))
+                            }
+                            className="min-h-8 rounded-lg border bg-white px-2.5 text-xs font-bold"
+                          >
+                            {ROLE_OPTIONS.map((r) => (
+                              <option key={r.value} value={r.value}>
+                                {isEn ? r.en : r.ar}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {isDirty && (
+                            <button
+                              type="button"
+                              disabled={busy === `save-staff-${m.id}`}
+                              onClick={() => void handleSaveStaffDraft(m)}
+                              className="min-h-8 rounded-lg bg-brand px-3 font-bold text-white"
+                            >
+                              {busy === `save-staff-${m.id}` ? "…" : isEn ? "Save Changes" : "حفظ التعديل"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy === `staff-${m.id}`}
+                            onClick={() => void handleToggleStaffActive(m)}
+                            className={`min-h-8 rounded-lg px-3 font-bold ${
+                              m.is_active ? "bg-safe-soft text-safe" : "bg-danger-soft text-danger"
+                            }`}
+                          >
+                            {m.is_active ? (isEn ? "Active" : "نشط") : isEn ? "Suspended" : "موقوف"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {PERM_KEYS.map((p) => {
+                          const checked = eff[p.key];
+                          const actorCanGrant = Boolean(perms?.[p.key]);
+                          const isOverride = typeof draft.permissions_override[p.key] === "boolean";
+                          return (
+                            <label
+                              key={p.key}
+                              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                                checked
+                                  ? "border-safe/35 bg-safe-soft/50 text-safe"
+                                  : "border-line bg-white text-muted"
+                              } ${!actorCanGrant ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!actorCanGrant}
+                                checked={checked}
+                                onChange={(e) => {
+                                  const nextVal = e.target.checked;
+                                  const baseVal = ROLE_DEFAULT_PERMS[draft.role_template][p.key];
+                                  setStaffDrafts((prev) => {
+                                    const nextOv = { ...draft.permissions_override };
+                                    if (nextVal === baseVal) delete nextOv[p.key];
+                                    else nextOv[p.key] = nextVal;
+                                    return {
+                                      ...prev,
+                                      [m.id]: { role_template: draft.role_template, permissions_override: nextOv },
+                                    };
+                                  });
+                                }}
+                              />
+                              <span>{isEn ? p.en : p.ar}</span>
+                              {isOverride && <span className="text-[10px] font-extrabold">★</span>}
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="font-bold text-muted">{isEn ? "Portals:" : "البوابات:"}</span>
+                        {(
+                          [
+                            ["POS", memberPortals.pos],
+                            ["Picker", memberPortals.picker],
+                            ["Dispatch", memberPortals.dispatch],
+                            ["Driver & OTP", memberPortals.driver],
+                            ["BI&Admin", memberPortals.admin],
+                          ] as const
+                        )
+                          .filter(([, ok]) => ok)
+                          .map(([name]) => (
+                            <span key={name} className="rounded bg-ink/10 px-2 py-0.5 font-bold text-ink">
+                              {name}
+                            </span>
+                          ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </section>
             </div>
           )}

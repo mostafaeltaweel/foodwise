@@ -12,6 +12,7 @@ import {
 } from "./lib/api";
 import type { Lang } from "./lib/i18n";
 import { downloadExcelCsv } from "./lib/csvExport";
+import { getAllowedPortals } from "./lib/rbac";
 import { LockIcon, SearchIcon, ShoppingBagIcon, StoreIcon } from "./components/Icons";
 
 interface PosPortalProps {
@@ -92,6 +93,7 @@ export function PosPortal({
     activeMembership?.role_template === "store_admin" ||
       activeMembership?.effective_permissions?.can_operate_pos,
   );
+  const portals = getAllowedPortals(memberships);
   const storeName = useMemo(() => {
     const s = stores.find((st) => st.id === selectedStoreId);
     return (isEn ? s?.name_en || s?.name_ar : s?.name_ar) || "FoodWise POS";
@@ -531,31 +533,37 @@ export function PosPortal({
               <StoreIcon className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="text-lg font-extrabold sm:text-xl">
-                {isEn ? "Store Cashier POS" : "نقطة البيع والكاشير (POS)"} — {storeName}
-              </h1>
-              <p className="text-xs text-white/85">
-                {activeShift
-                  ? isEn
-                    ? `Open Shift · Expected Cash: ${activeShift.expected_cash_egp ?? "0.00"} EGP`
-                    : `وردية مفتوحة · المتوقع بالدرج: ${activeShift.expected_cash_egp ?? "0.00"} ج.م · فواتير: ${activeShift.sales_count}`
-                  : isEn
-                    ? "No open shift — open a shift to start ringing sales."
-                    : "لا توجد وردية مفتوحة — افتح وردية لبدء البيع."}
-              </p>
+              <h1 className="text-lg font-extrabold sm:text-xl">POS</h1>
+              {activeShift && (
+                <p className="text-[11px] font-bold text-white/85">
+                  {activeShift.expected_cash_egp !== null
+                    ? `${isEn ? "Expected:" : "المتوقع:"} ${activeShift.expected_cash_egp} EGP · #${activeShift.sales_count}`
+                    : `${isEn ? "Open shift" : "وردية مفتوحة"} · #${activeShift.sales_count}`}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            {(["/", "/picker", "/dispatch", "/driver", "/admin"] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => onNavigate(p)}
-                className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 font-bold hover:bg-white/20"
-              >
-                {p === "/" ? (isEn ? "App" : "العميل") : p.replace("/", "")}
-              </button>
-            ))}
+            {(
+              [
+                { p: "/", show: true, label: isEn ? "Store" : "العميل" },
+                { p: "/picker", show: portals.picker, label: "Picker" },
+                { p: "/dispatch", show: portals.dispatch, label: "Dispatch" },
+                { p: "/driver", show: portals.driver, label: "Driver & OTP" },
+                { p: "/admin", show: portals.admin, label: "BI&Admin" },
+              ] as const
+            )
+              .filter((b) => b.show)
+              .map((b) => (
+                <button
+                  key={b.p}
+                  type="button"
+                  onClick={() => onNavigate(b.p)}
+                  className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 font-bold hover:bg-white/20"
+                >
+                  {b.label}
+                </button>
+              ))}
             <button
               type="button"
               onClick={onToggleLang}
@@ -638,7 +646,8 @@ export function PosPortal({
             <button
               type="button"
               onClick={() => {
-                setCountedCash(activeShift.expected_cash_egp ?? "0.00");
+                // Blind Cash Drop: cashier counts cash blindly when expected_cash_egp is masked
+                setCountedCash("");
                 setShowCloseModal(true);
               }}
               className="min-h-9 rounded-xl bg-danger-soft px-3 text-xs font-extrabold text-danger hover:bg-danger hover:text-white"
@@ -1191,12 +1200,23 @@ export function PosPortal({
         <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
           <form onSubmit={(e) => void handleCloseShift(e)} className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-5 shadow-xl">
             <h3 className="text-sm font-extrabold">{isEn ? "Close Shift (Z-Report)" : "تقفيل الوردية (Z-Report)"}</h3>
-            <div className="rounded-xl bg-canvas p-3 text-xs">
-              <div className="flex justify-between"><span>{isEn ? "Expected Cash:" : "النقدية المتوقعة:"}</span><span className="font-extrabold">{activeShift.expected_cash_egp ?? "0.00"}</span></div>
-            </div>
+            {activeShift.expected_cash_egp !== null ? (
+              <div className="rounded-xl bg-canvas p-3 text-xs">
+                <div className="flex justify-between">
+                  <span>{isEn ? "Expected Cash:" : "النقدية المتوقعة:"}</span>
+                  <span className="font-extrabold">{activeShift.expected_cash_egp}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-brand-soft/60 p-3 text-[11px] font-bold text-brand">
+                {isEn
+                  ? "Blind Cash Drop: enter actual counted drawer cash. Variance is logged automatically."
+                  : "جرد أعمى آمن: أدخل النقدية الفعلية بعد العد، وسيحسب النظام الفرق ويسجله في تقرير الإغلاق."}
+              </div>
+            )}
             <label className="block space-y-1 text-xs">
               <span className="font-bold text-muted">{isEn ? "Actual Counted Cash (EGP)" : "النقدية الفعلية بعد العد (ج.م)"}</span>
-              <input value={countedCash} onChange={(e) => setCountedCash(e.target.value)} required className="min-h-10 w-full rounded-xl border px-3 text-sm font-extrabold" />
+              <input value={countedCash} onChange={(e) => setCountedCash(e.target.value)} placeholder="0.00" required className="min-h-10 w-full rounded-xl border px-3 text-sm font-extrabold" />
             </label>
             <input value={closeNotes} onChange={(e) => setCloseNotes(e.target.value)} placeholder={isEn ? "Notes (optional)" : "ملاحظات (اختياري)"} className="min-h-10 w-full rounded-xl border px-3 text-xs" />
             <div className="flex gap-2">

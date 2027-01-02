@@ -77,7 +77,7 @@
 | `backend/app/services/bulk_catalog.py` | Pure-stdlib Excel (`.xlsx` ZIP/XML) & `.csv` (UTF-8 BOM / cp1256) bulk product catalog parser with bilingual headers, image URL guard, and 2-step dry-run preview → apply. |
 | `backend/app/services/crm.py` | Deterministic CRM segmentation (`classify_customer_segment`), pure `Decimal` best-offer selector (`compute_best_offer_discount`), SAVEPOINT-protected `send_notification`, notifications read/mark-read, targeted product/cart offers & `store_offer_automations` CRUD + post-delivery triggers. |
 | `backend/app/services/logistics.py` & `backend/app/routers/logistics.py` | MVP 1D modular `APIRouter` + pure OTP (`secrets` + salted SHA-256 + `hmac.compare_digest`), `APT`/`ADT` SLA evaluation, `Decimal` COD custody settlement, Google Maps deep link, Dispatch board/assignment, Driver GPS/arrived/OTP/photo/fail, and Customer tracking/OTP refresh (14 routes). |
-| `backend/app/services/pos.py` & `backend/app/routers/pos.py` | Omnichannel Store POS (`/pos`) & Admin System Recovery modular `APIRouter` (12 routes): pure `Decimal` totals/split tender/change due/Z-Report/proportional returns, FEFO/simple stock deduction, Food-Safety returns, zero cost leak, and 3-tier system recovery (`soft_recovery`, `force_client_reload`, optional `hard_redeploy` via `VERCEL_DEPLOY_HOOK_URL`). |
+| `backend/app/services/pos.py` & `backend/app/routers/pos.py` | Omnichannel Store POS (`/pos`) & Admin System Recovery modular `APIRouter` (12 routes): pure `Decimal` totals/split tender/change due/Z-Report/proportional returns, FEFO/simple stock deduction, Food-Safety returns, **cash separation of duties** (discount/`paid_out`/refund locks + **Blind Cash Drop** on open shifts), zero cost leak, and 3-tier system recovery (`soft_recovery`, `force_client_reload`, optional `hard_redeploy` via `VERCEL_DEPLOY_HOOK_URL`). |
 | `backend/app/services/observability.py` | Secret-redacting `sanitize_log_text`, `transactions_log` writer/lister, best-effort `app_error_logs` capture/resolve/purge (30d), and `customer_feedback` submit/list/update (+ customer reply notification). |
 | `backend/app/services/{allergens,copilot,expiry,households,inventory,rag,rate_limit,store_inventory,storefront,units,voice}.py` | Core deterministic domain & grounded RAG services |
 
@@ -98,13 +98,14 @@
   - `src/StorefrontPanel.tsx`: Top segmented switcher **`Products | My Orders`**, full-width responsive product grid, floating sticky Cart bar, slide-over **Cart & Checkout Drawer**, **`Approve / Reject Substitute`** alert cards in My Orders, and `"Order received — Add to Pantry"` idempotent sync button.
   - `src/FamilyHubPanel.tsx`: Full AR/EN household size stepper, member ages/birth years, newborns welcome, memorial archiving, per-member & deletable allergens.
   - `src/ShoppingListPanel.tsx`: Full AR/EN conversational voice/text dock, auto-sync toggle, progress bar, WhatsApp/clipboard export, `"Shop in store"` bridge.
-  - `src/lib/{api,i18n,supabase,voiceAndShoppingNlp}.ts`: Typed API, bilingual helpers, Supabase Auth, and Arabic voice/shopping NLP.
+  - `src/lib/{api,i18n,rbac,supabase,voiceAndShoppingNlp}.ts`: Typed API, bilingual helpers, role-scoped portal switcher & RBAC helpers (`getAllowedPortals`, `computeEffectivePermissions`), Supabase Auth, and Arabic voice/shopping NLP.
+  - Crisp Portal Headers: **`Dispatch`**, **`Picker`**, **`BI&Admin`**, **`Driver & OTP`**, and **`POS`** — header switcher buttons are filtered strictly to each employee's authorized portals, and `/admin → Staff` renders a full inline 6-permission RBAC matrix with No-Escalation visual locks & portal previews.
 
 ---
 
 ## 5. Verification Baseline
 
-- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`360 passed`** (`0` failed).
+- **Backend Unit & API Suite:** `uv run --directory backend pytest -q` → **`362 passed`** (`0` failed).
 - **Live RAG & Safety Evals (`160` recipes):** `uv run --directory backend python tests/evals.py` → **`10/10 PASS`** (`Recall@5 = 1.0000`, `MRR@10 = 0.9333`, `Citation Accuracy = 1.0000`, `0` allergen/expiry/price violations).
 - **Frontend Production Build:** `npm run build --prefix frontend` → **`0 errors, 0 warnings`**.
 

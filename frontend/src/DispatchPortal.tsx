@@ -10,6 +10,7 @@ import {
 } from "./lib/api";
 import { downloadExcelCsv } from "./lib/csvExport";
 import type { Lang } from "./lib/i18n";
+import { getAllowedPortals } from "./lib/rbac";
 import { LiveTrackingMap, type MapMarkerPoint } from "./components/LiveTrackingMap";
 import { LockIcon, ShieldCheckIcon, StoreIcon } from "./components/Icons";
 
@@ -60,6 +61,7 @@ export function DispatchPortal({
         m.role_template === "dispatch_manager" ||
         m.effective_permissions.can_settle_cash),
   );
+  const portals = getAllowedPortals(memberships);
   const [selectedStoreId, setSelectedStoreId] = useState<string>(
     allowed[0]?.store_id ?? stores[0]?.id ?? "",
   );
@@ -226,35 +228,30 @@ export function DispatchPortal({
               <span className="text-2xl" aria-hidden="true">🗼</span>
             </div>
             <div>
-              <h1 className="text-xl font-extrabold sm:text-2xl">
-                {isEn ? "Dispatch Control Tower" : "برج التوزيع والمتابعة (/dispatch)"}
-              </h1>
-              <p className="text-xs font-medium text-white/85 sm:text-sm">
-                {isEn
-                  ? "Kanban, SLA timers, Leaflet fleet map & COD cash custody"
-                  : "لوحة التوزيع، مؤقتات SLA، خريطة الأسطول الحية، وتسوية عهدة الكاش"}
-              </p>
+              <h1 className="text-xl font-extrabold sm:text-2xl">Dispatch</h1>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
-                { p: "/", ar: "العميل", en: "Store" },
-                { p: "/picker", ar: "التحضير", en: "Picker" },
-                { p: "/driver", ar: "المندوب", en: "Driver" },
-                { p: "/pos", ar: "الكاشير", en: "POS" },
-                { p: "/admin", ar: "الإدارة", en: "Admin" },
+                { p: "/", show: true, label: isEn ? "Store" : "العميل" },
+                { p: "/picker", show: portals.picker, label: "Picker" },
+                { p: "/driver", show: portals.driver, label: "Driver & OTP" },
+                { p: "/pos", show: portals.pos, label: "POS" },
+                { p: "/admin", show: portals.admin, label: "BI&Admin" },
               ] as const
-            ).map((btn) => (
-              <button
-                key={btn.p}
-                type="button"
-                onClick={() => onNavigate(btn.p)}
-                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20"
-              >
-                {isEn ? btn.en : btn.ar}
-              </button>
-            ))}
+            )
+              .filter((btn) => btn.show)
+              .map((btn) => (
+                <button
+                  key={btn.p}
+                  type="button"
+                  onClick={() => onNavigate(btn.p)}
+                  className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20"
+                >
+                  {btn.label}
+                </button>
+              ))}
             <button
               type="button"
               onClick={onToggleLang}

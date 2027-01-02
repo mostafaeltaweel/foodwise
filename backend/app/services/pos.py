@@ -305,7 +305,7 @@ def _hydrate_shift(conn: Any, row: Mapping[str, Any]) -> PosShiftOut:
 
 
 def get_active_pos_shift(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> PosShiftOut | None:
-    _require_pos_permission(conn, store_id, actor_user_id)
+    role, perms = _require_pos_permission(conn, store_id, actor_user_id)
     row = conn.execute(
         """
         SELECT s.*, coalesce(p.full_name, '') AS cashier_name
@@ -318,7 +318,13 @@ def get_active_pos_shift(conn: Any, *, store_id: UUID, actor_user_id: UUID) -> P
     ).fetchone()
     if row is None:
         return None
-    return _hydrate_shift(conn, row)
+    out = _hydrate_shift(conn, row)
+    # Blind Cash Drop: hide expected cash on open shifts unless supervisor/admin
+    if out.status == "open" and not (
+        perms.can_settle_cash or perms.can_view_costs or role == "store_admin"
+    ):
+        out.expected_cash_egp = None
+    return out
 
 
 def open_pos_shift(
@@ -372,7 +378,13 @@ def record_cash_movement(
     actor_user_id: UUID,
     payload: PosCashMovementCreate,
 ) -> PosCashMovementOut:
-    role, _ = _require_pos_permission(conn, store_id, actor_user_id)
+    role, perms = _require_pos_permission(conn, store_id, actor_user_id)
+    if payload.movement_type == "paid_out" and not (
+        perms.can_settle_cash or role == "store_admin"
+    ):
+        raise StoreOpsForbiddenError(
+            "Cash drawer paid_out requires can_settle_cash or store_admin permission."
+        )
     shift = conn.execute(
         "SELECT id, status FROM public.pos_shifts WHERE id = %s AND store_id = %s FOR UPDATE",
         (shift_id, store_id),
@@ -506,7 +518,13 @@ def list_pos_shifts(
         """,
         tuple(params),
     ).fetchall()
-    return [_hydrate_shift(conn, r) for r in rows]
+    shifts_out: list[PosShiftOut] = []
+    for r in rows:
+        sh = _hydrate_shift(conn, r)
+        if sh.status == "open" and not can_see_all:
+            sh.expected_cash_egp = None
+        shifts_out.append(sh)
+    return shifts_out
 
 
 def list_pos_catalog(
@@ -644,7 +662,14 @@ def create_pos_sale(
     actor_user_id: UUID,
     payload: PosSaleCreate,
 ) -> PosSaleOut:
-    role, _ = _require_pos_permission(conn, store_id, actor_user_id)
+    role, perms = _require_pos_permission(conn, store_id, actor_user_id)
+    has_manual_discount = payload.discount_egp > _ZERO or any(
+        li.item_discount_egp > _ZERO for li in payload.items
+    )
+    if has_manual_discount and not (perms.can_edit_prices or role == "store_admin"):
+        raise StoreOpsForbiddenError(
+            "Applying ad-hoc POS discounts requires can_edit_prices or store_admin permission."
+        )
     shift = conn.execute(
         "SELECT id, cashier_id, status FROM public.pos_shifts WHERE id = %s AND store_id = %s FOR UPDATE",
         (payload.shift_id, store_id),
@@ -899,7 +924,11 @@ def create_pos_return(
     actor_user_id: UUID,
     payload: PosReturnCreate,
 ) -> PosReturnOut:
-    role, _ = _require_pos_permission(conn, store_id, actor_user_id)
+    role, perms = _require_pos_permission(conn, store_id, actor_user_id)
+    if not (perms.can_cancel_orders or perms.can_settle_cash or role == "store_admin"):
+        raise StoreOpsForbiddenError(
+            "POS returns/refunds require can_cancel_orders, can_settle_cash, or store_admin permission."
+        )
     item = conn.execute(
         """
         SELECT psi.*, ps.status AS sale_status, ps.receipt_number

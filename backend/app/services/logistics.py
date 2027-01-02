@@ -548,6 +548,10 @@ def settle_cod_custody(
     ).fetchone()
     if row is None:
         raise StoreOpsNotFoundError("COD custody entry not found")
+    if row["driver_id"] == actor_user_id and actor_role != "store_admin":
+        raise StoreOpsForbiddenError(
+            "Drivers cannot settle their own COD cash custody."
+        )
 
     collected = row["collected_cod_egp"] if row["collected_cod_egp"] > Decimal("0.00") else row["expected_cod_egp"]
     shortage, new_status = compute_cod_settlement(

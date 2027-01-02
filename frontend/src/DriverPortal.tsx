@@ -9,6 +9,7 @@ import {
   type StaffMembership,
 } from "./lib/api";
 import type { Lang } from "./lib/i18n";
+import { getAllowedPortals } from "./lib/rbac";
 import { uploadPodPhoto } from "./lib/mediaUpload";
 import { supabase } from "./lib/supabase";
 import { LockIcon, ShieldCheckIcon } from "./components/Icons";
@@ -45,6 +46,7 @@ export function DriverPortal({
       m.is_active &&
       ["delivery_driver", "dispatch_manager", "store_admin"].includes(m.role_template),
   );
+  const portals = getAllowedPortals(memberships);
 
   const [assignments, setAssignments] = useState<DriverAssignment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -297,24 +299,22 @@ export function DriverPortal({
       <header className="rounded-3xl bg-gradient-to-l from-[#182230] to-[#F96302] p-5 text-white shadow-md">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-extrabold">
-              {isEn ? "🛵 Driver Delivery PWA" : "🛵 تطبيق المندوب (/driver)"}
-            </h1>
-            <p className="text-xs text-white/85">
-              {gpsStatus
-                ? `GPS: ${gpsStatus}`
-                : isEn
-                  ? "Private GPS, Google Maps navigation & OTP PoD"
-                  : "تتبع GPS خاص، ملاحة Google Maps، وإثبات تسليم بـ OTP"}
-            </p>
+            <h1 className="text-xl font-extrabold">Driver & OTP</h1>
+            {gpsStatus && (
+              <p className="mt-0.5 text-[11px] font-bold text-white/90">GPS: {gpsStatus}</p>
+            )}
           </div>
-          <div className="flex gap-1.5">
-            <button type="button" onClick={() => onNavigate("/dispatch")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-              {isEn ? "Dispatch" : "التوزيع"}
-            </button>
-            <button type="button" onClick={() => onNavigate("/pos")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
-              {isEn ? "POS" : "الكاشير"}
-            </button>
+          <div className="flex flex-wrap gap-1.5">
+            {portals.dispatch && (
+              <button type="button" onClick={() => onNavigate("/dispatch")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+                Dispatch
+              </button>
+            )}
+            {portals.pos && (
+              <button type="button" onClick={() => onNavigate("/pos")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
+                POS
+              </button>
+            )}
             <button type="button" onClick={() => onNavigate("/")} className="min-h-9 rounded-xl border border-white/30 bg-white/10 px-3 text-xs font-bold">
               {isEn ? "Store" : "المتجر"}
             </button>

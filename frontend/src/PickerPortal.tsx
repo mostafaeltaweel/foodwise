@@ -14,6 +14,7 @@ import {
   type WasteReason,
 } from "./lib/api";
 import { pickLocalized, type Lang } from "./lib/i18n";
+import { getAllowedPortals } from "./lib/rbac";
 import {
   BarcodeScanIcon,
   CheckCircleIcon,
@@ -74,6 +75,7 @@ export function PickerPortal({
       m.is_active &&
       ["picker_packer", "store_admin", "dispatch_manager"].includes(m.role_template),
   );
+  const portals = getAllowedPortals(memberships);
   const [selectedStoreId, setSelectedStoreId] = useState<string>(
     allowedMemberships[0]?.store_id ?? stores[0]?.id ?? "",
   );
@@ -510,14 +512,7 @@ export function PickerPortal({
               <StoreIcon className="h-6 w-6 text-white" />
             </div>
             <div>
-              <h1 className="text-xl font-extrabold sm:text-2xl">
-                {isEn ? "Picker & Fulfillment Console" : "بوابة التحضير والتغليف (Picker)"}
-              </h1>
-              <p className="text-xs font-medium text-white/85 sm:text-sm">
-                {isEn
-                  ? "Barcode verification, split-batch FEFO allocation & safe substitutions"
-                  : "تحقق بالباركود، سحب دفعات FEFO، وبدائل آمنة بموافقة العميل"}
-              </p>
+              <h1 className="text-xl font-extrabold sm:text-2xl">Picker</h1>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -526,36 +521,44 @@ export function PickerPortal({
               onClick={() => onNavigate("/")}
               className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
             >
-              {isEn ? "Customer App" : "تطبيق العميل"}
+              {isEn ? "Store" : "العميل"}
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/admin")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Admin BI" : "لوحة الإدارة"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/dispatch")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Dispatch" : "التوزيع"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/driver")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "Driver" : "المندوب"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate("/pos")}
-              className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
-            >
-              {isEn ? "POS" : "الكاشير"}
-            </button>
+            {portals.admin && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/admin")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                BI&Admin
+              </button>
+            )}
+            {portals.dispatch && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/dispatch")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Dispatch
+              </button>
+            )}
+            {portals.driver && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/driver")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Driver & OTP
+              </button>
+            )}
+            {portals.pos && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/pos")}
+                className="min-h-10 rounded-xl border border-white/30 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20"
+              >
+                POS
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleLang}
