@@ -661,9 +661,19 @@ export function PosPortal({
               <h1 className="text-lg font-extrabold sm:text-xl">POS</h1>
               {activeShift && (
                 <p className="text-[11px] font-bold text-white/85">
-                  {activeShift.expected_cash_egp !== null
-                    ? `${isEn ? "Expected:" : "المتوقع:"} ${activeShift.expected_cash_egp} EGP · #${activeShift.sales_count}`
-                    : `${isEn ? "Open shift" : "وردية مفتوحة"} · #${activeShift.sales_count}`}
+                  {activeShift.expected_cash_egp !== null ? (
+                    <>
+                      {isEn ? "Expected: " : "المتوقع: "}
+                      <span dir="ltr" className="inline-block">
+                        {activeShift.expected_cash_egp} EGP
+                      </span>
+                      {" · "}#{activeShift.sales_count}
+                    </>
+                  ) : (
+                    <>
+                      {isEn ? "Open shift" : "وردية مفتوحة"} · #{activeShift.sales_count}
+                    </>
+                  )}
                 </p>
               )}
             </div>
@@ -843,11 +853,11 @@ export function PosPortal({
                     placeholder={
                       scanMode === "price_check"
                         ? isEn
-                          ? "Scan barcode or type name to check price…"
-                          : "امسح الباركود أو اكتب الاسم لمعرفة السعر فورًا…"
+                          ? "Scan barcode or type name…"
+                          : "امسح الباركود أو اكتب الاسم…"
                         : isEn
-                          ? "Scan barcode (USB/BT scanner ready) or search by name…"
-                          : "امسح الباركود بالمسدس أو ابحث بالاسم للإضافة فورًا…"
+                          ? "Scan barcode or search product…"
+                          : "امسح الباركود أو ابحث بالاسم…"
                     }
                     className="min-h-12 w-full bg-transparent text-sm font-bold outline-none"
                   />
@@ -951,10 +961,10 @@ export function PosPortal({
                         {lastScanned.item.barcode || "—"}
                       </span>
                     </div>
-                    <div className="mt-1 text-base font-extrabold text-ink">
-                      {isEn ? lastScanned.item.name_en || lastScanned.item.name_ar : lastScanned.item.name_ar}
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-base font-extrabold text-ink">
+                      <span>{isEn ? lastScanned.item.name_en || lastScanned.item.name_ar : lastScanned.item.name_ar}</span>
                       {fmtPack(lastScanned.item, lang) && (
-                        <span className="ms-2 rounded-md bg-white px-2 py-0.5 text-xs font-bold text-muted">
+                        <span className="rounded-md bg-white px-2 py-0.5 text-xs font-bold text-muted">
                           {fmtPack(lastScanned.item, lang)}
                         </span>
                       )}

@@ -46,6 +46,9 @@ const CATEGORY_LABELS: Record<string, { ar: string; en: string }> = {
   "sweetened-beverages": { ar: "مشروبات غازية وعصائر", en: "Soft Drinks" },
   "canned-foods": { ar: "معلبات", en: "Canned Goods" },
   "frozen-foods": { ar: "مجمدات", en: "Frozen" },
+  "baby-foods": { ar: "أغذية أطفال", en: "Baby Foods" },
+  "baby food": { ar: "أغذية أطفال", en: "Baby Foods" },
+  desserts: { ar: "حلويات", en: "Desserts" },
   uncategorized: { ar: "أصناف متنوعة", en: "Other" },
   other: { ar: "أصناف متنوعة", en: "Other" },
 };

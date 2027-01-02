@@ -23,6 +23,15 @@ interface Props {
   onOpenAccount: () => void;
 }
 
+const ASSIGNMENT_STATUS_LABELS: Record<string, { ar: string; en: string }> = {
+  assigned: { ar: "تم التعيين", en: "Assigned" },
+  en_route: { ar: "في الطريق", en: "En Route" },
+  arrived_at_door: { ar: "عند الباب (OTP)", en: "At Door (OTP)" },
+  delivered: { ar: "تم التسليم", en: "Delivered" },
+  delivery_failed: { ar: "تعذّر التسليم", en: "Failed" },
+  reassigned: { ar: "معاد تعيينه", en: "Reassigned" },
+};
+
 const FAIL_REASONS: Array<{ value: DeliveryFailureReason; ar: string; en: string }> = [
   { value: "customer_unreachable", ar: "العميل لم يرد على الهاتف", en: "Customer unreachable" },
   { value: "wrong_address", ar: "العنوان غير دقيق", en: "Wrong address" },
@@ -367,7 +376,11 @@ export function DriverPortal({
                       <span className="font-mono text-sm font-extrabold text-ink">{a.order_number}</span>
                       <div className="mt-1 flex flex-wrap gap-1.5">
                         <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-[11px] font-bold text-brand">
-                          {a.status}
+                          {ASSIGNMENT_STATUS_LABELS[a.status]
+                            ? isEn
+                              ? ASSIGNMENT_STATUS_LABELS[a.status].en
+                              : ASSIGNMENT_STATUS_LABELS[a.status].ar
+                            : a.status}
                         </span>
                         <span className="rounded-full bg-canvas px-2.5 py-0.5 text-[11px] font-bold text-ink">
                           {a.payment_method.toUpperCase()} · {a.payable_total_egp} {isEn ? "EGP" : "ج.م"}

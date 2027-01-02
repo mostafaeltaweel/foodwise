@@ -221,7 +221,7 @@ export function DispatchPortal({
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-16 sm:px-6 sm:pt-6 md:px-8">
       <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#182230] via-[#1e3a5f] to-[#F96302] p-5 text-white shadow-md sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-xs">
               <span className="text-2xl" aria-hidden="true">🗼</span>

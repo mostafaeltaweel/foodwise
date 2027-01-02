@@ -365,7 +365,7 @@ export function AdminPortal({
     <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-16 sm:px-6 sm:pt-6 md:px-8">
       {/* Header */}
       <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#182230] via-[#263449] to-[#F96302] p-5 text-white shadow-md sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-xs">
               <ShieldCheckIcon className="h-6 w-6 text-white" />
@@ -562,7 +562,7 @@ export function AdminPortal({
                 ].map((kpi) => (
                   <div key={kpi.label} className="fw-card p-4">
                     <span className="block text-[11px] font-bold text-muted">{kpi.label}</span>
-                    <strong className={`mt-1 block text-lg font-extrabold ${kpi.cls}`}>
+                    <strong dir="ltr" className={`mt-1 inline-block text-lg font-extrabold ${kpi.cls}`}>
                       {kpi.value}
                     </strong>
                     <span className="text-[10px] text-muted">{kpi.unit}</span>

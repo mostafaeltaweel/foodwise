@@ -532,7 +532,7 @@ export function PickerPortal({
     <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col space-y-5 px-4 pt-4 pb-16 sm:px-6 sm:pt-6 md:px-8">
       {/* Header */}
       <header className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#182230] via-[#223044] to-[#15803d] p-5 text-white shadow-md sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-xs">
               <StoreIcon className="h-6 w-6 text-white" />
@@ -782,7 +782,7 @@ export function PickerPortal({
                 return (
                   <article key={order.id} className="fw-card space-y-4 p-5 sm:p-6">
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
-                      <div className="space-y-1">
+                      <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-extrabold text-ink">
                             {order.order_number}
@@ -797,7 +797,9 @@ export function PickerPortal({
                           <span className="rounded-full border bg-canvas px-2.5 py-0.5 text-xs font-semibold text-muted">
                             {order.payment_method === "cod"
                               ? isEn ? "COD" : "عند الاستلام"
-                              : order.payment_method.toUpperCase()}
+                              : order.payment_method === "instapay"
+                                ? isEn ? "InstaPay" : "إنستاباي"
+                                : isEn ? "Wallet" : "محفظة"}
                           </span>
                         </div>
                         <p className="text-xs text-muted">
@@ -805,12 +807,12 @@ export function PickerPortal({
                           {order.phone ? ` · ${order.phone}` : ""}
                         </p>
                       </div>
-                      <div className="shrink-0 text-end">
+                      <div className="w-full min-w-0 sm:w-auto sm:text-end">
                         <strong className="block whitespace-nowrap text-base font-extrabold text-brand">
                           {order.payable_total_egp} {isEn ? "EGP" : "ج.م"}
                         </strong>
                         {order.status === "pending" && (
-                          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                          <div className="mt-2 flex flex-wrap items-center justify-start gap-1.5 sm:justify-end">
                             {order.payment_method !== "cod" && (
                               <input
                                 placeholder={isEn ? "Ref #" : "مرجع التحويل"}
@@ -848,7 +850,7 @@ export function PickerPortal({
                         )}
                         {order.status === "confirmed" &&
                           ["picker_packer", "store_admin"].includes(activeMembership.role_template) && (
-                            <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                            <div className="mt-2 flex flex-wrap items-center justify-start gap-1.5 sm:justify-end">
                               <button
                                 type="button"
                                 disabled={busyKey === `start-${order.id}`}
@@ -880,7 +882,7 @@ export function PickerPortal({
                           </button>
                         )}
                         {order.status === "packed" && (
-                          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                          <div className="mt-2 flex w-full max-w-full flex-wrap items-center justify-start gap-1.5 sm:justify-end">
                             <input
                               placeholder={isEn ? "Driver name" : "اسم المندوب (اختياري)"}
                               value={driverDrafts[order.id]?.name ?? ""}
@@ -890,7 +892,7 @@ export function PickerPortal({
                                   [order.id]: { name: e.target.value, phone: prev[order.id]?.phone ?? "" },
                                 }))
                               }
-                              className="min-h-9 w-32 rounded-lg border bg-white px-2 text-xs"
+                              className="min-h-9 min-w-[120px] flex-1 rounded-lg border bg-white px-2 text-xs sm:w-32 sm:flex-none"
                             />
                             <input
                               dir="ltr"
@@ -902,7 +904,7 @@ export function PickerPortal({
                                   [order.id]: { name: prev[order.id]?.name ?? "", phone: e.target.value },
                                 }))
                               }
-                              className="min-h-9 w-28 rounded-lg border bg-white px-2 text-xs"
+                              className="min-h-9 min-w-[120px] flex-1 rounded-lg border bg-white px-2 text-xs sm:w-28 sm:flex-none"
                             />
                             <button
                               type="button"
@@ -1018,8 +1020,14 @@ export function PickerPortal({
                                           : "bg-surface-subtle text-muted"
                                     }`}
                                   >
-                                    {b.lot_code || b.id.slice(0, 6)} · {b.on_hand_qty} pcs ·{" "}
-                                    {b.expires_at ?? "?"} ({b.derived_expiry_status})
+                                    {b.lot_code || b.id.slice(0, 6)} · {b.on_hand_qty} ·{" "}
+                                    {b.expires_at ?? "?"} (
+                                    {b.derived_expiry_status === "valid"
+                                      ? isEn ? "valid" : "سارية"
+                                      : b.derived_expiry_status === "expired"
+                                        ? isEn ? "expired" : "منتهية"
+                                        : isEn ? "unknown" : "غير محددة"}
+                                    )
                                   </span>
                                 ))}
                               </div>
